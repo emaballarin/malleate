@@ -209,7 +209,19 @@ def test_rows_of_other_lengths_do_not_even_out(tmp_path: Path) -> None:
         return table.with_columns(pl.Series("observation.state", rows, pl.List(pl.Float32)))
 
     rewrite(root, DATA, shift)
-    with pytest.raises(ValueError, match="rows that are not of shape"):
+    with pytest.raises(ValueError, match="observation.state: nulls, or rows that are not of shape"):
+        load(read_lerobot(root), 0, tmp_path / "raw")
+    # nor do lists of 0 and 2 numbers make two single ones, or single numbers three axes
+    root = shutil.copytree(SAMPLE, tmp_path / "y")
+    lists = pl.Series("action", [[], [1.0, 2.0], *([3.0] for _ in range(61))], pl.List(pl.Float64))
+    rewrite(root, DATA, lambda t: t.with_columns(lists))
+    with pytest.raises(ValueError, match="action: nulls, or rows"):
+        load(read_lerobot(root), 0, tmp_path / "raw")
+    root = shutil.copytree(SAMPLE, tmp_path / "z")
+    info = json.loads((root / "meta/info.json").read_text())
+    info["features"]["action"]["shape"] = [3]
+    (root / "meta/info.json").write_text(json.dumps(info))
+    with pytest.raises(ValueError, match="action: nulls, or rows"):
         load(read_lerobot(root), 0, tmp_path / "raw")
 
 

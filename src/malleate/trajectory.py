@@ -122,7 +122,7 @@ def links(universe: mda.Universe, topology: str | Path) -> np.ndarray:
     first = np.full(len(universe.residues), -1)
     first[residue[bonded][::-1]] = bonded[::-1]
     alone = np.setdiff1d(np.arange(len(residue)), bonded)
-    if Path(topology).suffix.lower() != ".tpr" and universe.dimensions is not None:
+    if Path(topology).suffix.lower() != ".tpr":
         size = np.bincount(residue)
         if len(bare := np.flatnonzero((first < 0) & (size > 1))):
             raise ValueError(

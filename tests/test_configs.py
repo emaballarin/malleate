@@ -18,17 +18,18 @@ RUN = Path(__file__).parents[1] / "reference"
 
 
 @pytest.mark.parametrize(
-    "config",
+    "make",
     [
-        Mdp.parse((RUN / "md.mdp").read_text()),
-        Mdp.parse((RUN / "mdout.mdp").read_text()),
-        Plumed.parse((RUN / "plumed.dat").read_text()),
-        Splits(("a", "b"), ("c",), ()),
+        lambda: Mdp.parse((RUN / "md.mdp").read_text()),
+        lambda: Mdp.parse((RUN / "mdout.mdp").read_text()),
+        lambda: Plumed.parse((RUN / "plumed.dat").read_text()),
+        lambda: Splits(("a", "b"), ("c",), ()),
     ],
     ids=["mdp", "mdout", "plumed", "splits"],
 )
-def test_json_and_text_round_trips(config) -> None:
+def test_json_and_text_round_trips(make) -> None:
     """Dataclass, JSON and text carry the same content."""
+    config = make()
     assert from_json(to_json(config)) == config
     if not isinstance(config, Splits):
         assert type(config).parse(config.render()) == config
@@ -186,3 +187,10 @@ def test_what_would_not_read_back_is_refused(make) -> None:
 def test_flags_ignore_case() -> None:
     """`nopbc` and `NOPBC` are one flag, as names and keywords are."""
     assert Plumed.parse("d: distance atoms=1,2 nopbc") == Plumed.parse("d: DISTANCE ATOMS=1,2 NOPBC")
+
+
+def test_one_option_in_two_spellings_is_a_duplicate() -> None:
+    """GROMACS drops hyphens before it compares, so `ref-t` and `reft` are one option."""
+    for make in (lambda: Mdp({"reft": "300", "ref-t": "310"}), lambda: Mdp.parse("reft = 300\nref-t = 310\n")):
+        with pytest.raises(ValueError, match="twice"):
+            make()

@@ -467,6 +467,14 @@ def test_a_topology_without_all_bonds_is_refused(tmp_path: Path) -> None:
         new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ps") as replica,
     ):
         trajectory_to_raw(topology, trajectory, replica, selection="all")
+    topology.write_text("".join(line for line in topology.read_text().splitlines(True) if "CRYST1" not in line))
+    x = np.random.default_rng(1).random((3, 12, 3)).astype("f4")
+    with XTCFile(str(tmp_path / "vacuum.xtc"), "w") as f:
+        for k in range(3):
+            f.write(x[k], np.zeros((3, 3), "f4"), k, float(k), 1000)
+    with new_replica(tmp_path / "raw", "b", dt=1, dt_unit="ps") as replica:  # nothing to be whole in
+        trajectory_to_raw(topology, tmp_path / "vacuum.xtc", replica, selection="all")
+    np.testing.assert_allclose(replica["particles/positions"][:], x, atol=0.0006)
 
 
 def test_step_0_need_not_be_at_time_0() -> None:

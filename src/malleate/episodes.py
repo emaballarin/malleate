@@ -12,6 +12,8 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import chain
+from itertools import repeat
 from math import prod
 from pathlib import Path
 
@@ -128,14 +130,12 @@ def to_array(column: pl.Series, shape: Sequence[int]) -> np.ndarray:
     rows, shape = len(column), () if list(shape) == [1] else tuple(shape)
     if isinstance(column.dtype, pl.BaseExtension):  # how `datasets` marks matrices
         column = column.ext.storage()
-    for size in shape:  # one level of lists per axis, all of one length
-        if not column.dtype.is_nested():
-            break
+    sizes = chain(shape, repeat(1))  # one level of lists per axis, all of one length, and lists of one number
+    while column.dtype.is_nested():
+        size = next(sizes)
         lengths = column.arr.len() if isinstance(column.dtype, pl.Array) else column.list.len()
         if column.null_count() or (lengths != size).any():
             raise ValueError(f"{column.name}: nulls, or rows that are not of shape {shape}")
-        column = column.explode()
-    while column.dtype.is_nested():  # a list of one number
         column = column.explode()
     if column.null_count() or len(column) != rows * prod(shape):
         raise ValueError(f"{column.name}: nulls, or rows that are not of shape {shape}")
