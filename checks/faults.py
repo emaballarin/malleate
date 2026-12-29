@@ -159,7 +159,7 @@ FAULTS = [
         '    return {"every": every, "offset": 0}, rows\n',
         "clock: offset of a recorder lost",
     ),
-    ("trajectory.py", "    x[moved] = x[moved] - images[moved] @ box\n", "", "trajectory: jumps stay"),
+    ("trajectory.py", "            x[moved] = x[moved] - images[moved] @ box\n", "", "trajectory: jumps stay"),
     (
         "trajectory.py",
         "            before, former = fractions - images, box\n",
@@ -799,6 +799,10 @@ def outcome(fault):
     text = (SOURCE / file).read_text()
     if text.count(old) != 1:
         return f"  ERROR   {label}: its text occurs {text.count(old)} times"
+    try:
+        compile(text.replace(old, new), file, "exec")
+    except SyntaxError as error:
+        return f"  ERROR   {label}: {error}"
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "copy"
         shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
