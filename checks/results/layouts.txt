@@ -1,0 +1,22 @@
+256 random triplets, 6 replicas x 102400 steps x 100 atoms x 3, FP32, cached
+payload 0.88 MiB per batch
+  Zarr, 1024-step chunks     lag   1:  227.02 ms,  235.21 MiB read
+  Zarr, 1024-step chunks     lag 100:  253.26 ms,  266.63 MiB read
+  Zarr, 32-step chunks       lag   1:  115.09 ms,   47.32 MiB read
+  Zarr, 32-step chunks       lag 100:  200.16 ms,   93.66 MiB read
+  Zarr, raw store recipe     lag   1:  361.92 ms,  456.83 MiB read
+  Zarr, raw store recipe     lag 100:  374.45 ms,  459.31 MiB read
+  Lance, one row per step    lag   1:    5.30 ms,    0.88 MiB read
+  Lance, one row per step    lag 100:   10.98 ms,    0.89 MiB read
+  Memory-mapped safetensors  lag   1:    0.32 ms,    1.88 MiB in 4 KiB pages touched
+  Memory-mapped safetensors  lag 100:    0.36 ms,    3.86 MiB in 4 KiB pages touched
+sizes on disk
+  zarr1024      598 MiB
+  zarr32        598 MiB
+  raw store     583 MiB
+  lance         703 MiB
+  clean pack    703 MiB
+windows at lag 100
+  clean                              100.0% kept,  0.00 MB index, 0.30 ms
+  1% missing, complete windows only    4.9% kept,  0.24 MB index, 0.28 ms
+  1% missing, all windows and mask   100.0% kept,  0.00 MB index, 0.45 ms

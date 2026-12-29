@@ -1,0 +1,367 @@
+"""Check the trajectory importer on a run from MDAnalysisTests and on our own."""
+
+from pathlib import Path
+
+import MDAnalysis as mda
+import numpy as np
+import pytest
+import zarr
+from MDAnalysis.lib.formats.libmdaxdr import XTCFile
+from MDAnalysis.transformations import unwrap
+from MDAnalysis.transformations.nojump import NoJump
+from MDAnalysisTests.datafiles import GRO, TPR, XTC
+
+from colvar import colvar_to_raw
+from rawstore import arrays, new_replica, write_array
+from trajectory import clock_of, raw_to_xtc, trajectory_to_raw
+from windowpack import Windows, build_pack
+
+RUN = Path(__file__).parent / "reference"
+
+
+def add_run(raw, name, topology, trajectory, selection="protein", **attributes) -> None:
+    """Import one run into its own replica, one step per 100 ps."""
+    with new_replica(raw, name, dt=100, dt_unit="ps", **attributes) as replica:
+        trajectory_to_raw(topology, trajectory, replica, selection=selection)
+
+
+def test_positions_are_whole_and_unchanged(tmp_path: Path) -> None:
+    """Atoms move only by whole box vectors, and no bond spans the box."""
+    add_run(tmp_path / "raw", "adk", TPR, XTC, system="adk")
+    root = zarr.open_group(tmp_path / "raw", mode="r")
+    x, box = root["adk/particles/positions"][:], root["adk/particles/box"][:]
+    universe = mda.Universe(TPR, XTC)
+    atoms = universe.select_atoms("protein")
+    original = np.stack([atoms.positions.copy() for _ in universe.trajectory]) / 10
+    shift = np.einsum("tai,tij->taj", x - original, np.linalg.inv(box))
+    np.testing.assert_allclose(shift, np.round(shift), atol=1e-4)
+    assert np.abs(shift).max() > 0.5
+
+    i, j = root["adk/topology/bonds"][:].T
+    assert np.linalg.norm(x[:, i] - x[:, j], axis=2).max() < 0.25
+    split = np.linalg.norm(original[:, i] - original[:, j], axis=2).max(1)
+    assert (split > 5).all()
+    assert root["adk"].attrs["dt"] == pytest.approx(100)
+    assert root["adk"].attrs["dt_unit"] == "ps"
+    assert root["adk/topology"].attrs["names"] == atoms.names.tolist()
+
+
+def test_store_feeds_windows(tmp_path: Path) -> None:
+    """Two converted runs pack and sample; averaging undeclared positions is refused."""
+    for replica in ("run1", "run2"):
+        add_run(tmp_path / "raw", replica, TPR, XTC, selection="name CA")
+    pack = build_pack(tmp_path / "raw", tmp_path, ["particles/positions"])
+    windows = Windows(pack, ["run1", "run2"], n=3, lag=2)
+    assert len(windows) == 2 * (10 - 4)
+    assert windows[[0, 11]].x["particles/positions"].shape == (2, 3, 214, 3)
+    with pytest.raises(ValueError, match="cannot average"):
+        build_pack(
+            tmp_path / "raw", tmp_path, ["particles/positions"], every=2, average=2
+        )
+
+
+def test_irregular_clock_is_refused_and_cleaned_up(tmp_path: Path) -> None:
+    """A repeated frame stops the run and leaves no replica behind."""
+    universe = mda.Universe(TPR, XTC)
+    with mda.Writer(str(tmp_path / "twice.xtc"), len(universe.atoms)) as writer:
+        for step in (0, 1, 2, 2, 3):
+            universe.trajectory[step]
+            writer.write(universe.atoms)
+    with pytest.raises(ValueError, match="time 3 is 0 ps after"):
+        add_run(tmp_path / "raw", "a", TPR, tmp_path / "twice.xtc")
+    assert "a" not in zarr.open_group(tmp_path / "raw", mode="r")
+
+
+def test_wrong_topology_and_duplicates_are_refused(tmp_path: Path) -> None:
+    """Atom counts must match, bonds must be known, and names are used once."""
+    universe = mda.Universe(TPR, XTC)
+    protein = universe.select_atoms("protein")
+    protein.write(str(tmp_path / "protein.xtc"), frames="all")
+    with pytest.raises(ValueError, match="number of atoms"):
+        add_run(tmp_path / "raw", "a", TPR, tmp_path / "protein.xtc")
+    with pytest.raises(AttributeError, match="bonds"):
+        add_run(tmp_path / "raw", "a", GRO, XTC)
+    add_run(tmp_path / "raw", "a", TPR, XTC, selection="name CA")
+    with pytest.raises(FileExistsError):
+        add_run(tmp_path / "raw", "a", TPR, XTC, selection="name CA")
+
+
+def test_failed_first_run_does_not_block_the_store(tmp_path: Path) -> None:
+    """A first run with a repeated first frame leaves nothing that stops a good one."""
+    universe = mda.Universe(TPR, XTC)
+    with mda.Writer(str(tmp_path / "twice.xtc"), len(universe.atoms)) as writer:
+        for step in (0, 0, 1):
+            universe.trajectory[step]
+            writer.write(universe.atoms)
+    with pytest.raises(ValueError, match="time 1 is 0 ps after"):
+        add_run(tmp_path / "raw", "bad", TPR, tmp_path / "twice.xtc")
+    add_run(tmp_path / "raw", "good", TPR, XTC, selection="name CA")
+    assert list(zarr.open_group(tmp_path / "raw", mode="r").group_keys()) == ["good"]
+
+
+def test_every_array_is_checksummed_and_sealed(tmp_path: Path) -> None:
+    """Box and topology get the same protection as positions."""
+    add_run(tmp_path / "raw", "a", TPR, XTC, selection="name CA")
+    found = arrays(zarr.open_group(tmp_path / "raw", mode="r"))
+    assert len(found) == 5
+    assert all("crc32c" in str(a.metadata.codecs).lower() for a in found)
+    assert all("sha256" in a.attrs for a in found)
+
+
+@pytest.fixture(scope="module")
+def drifting(tmp_path_factory) -> Path:
+    """Shift the sample run along all three vectors of its skewed box, to cross it."""
+    path = tmp_path_factory.mktemp("drift") / "drift.xtc"
+    universe = mda.Universe(TPR, XTC)
+    shift = (
+        np.array([1 / 6, 1 / 8, -1 / 7]) @ universe.trajectory[0].triclinic_dimensions
+    )
+    with mda.Writer(str(path), len(universe.atoms)) as writer:
+        for k, _ in enumerate(universe.trajectory):
+            universe.atoms.positions = universe.atoms.positions + k * shift
+            universe.atoms.wrap(compound="atoms")
+            writer.write(universe.atoms)
+    return path
+
+
+def test_molecules_do_not_jump(tmp_path: Path, drifting: Path) -> None:
+    """A molecule that crosses the box moves on, as MDAnalysis's NoJump has it."""
+    add_run(tmp_path / "raw", "a", TPR, drifting)
+    group = zarr.open_group(tmp_path / "raw", mode="r")["a/particles"]
+    x = group["positions"][:]
+    box = group["box"][0]
+    assert np.abs(box - np.diag(np.diag(box))).max() > 1  # the box is not rectangular
+    centre = np.diff(x.mean(1), axis=0) - np.array([1 / 6, 1 / 8, -1 / 7]) @ box
+    assert np.abs(centre).max() < 0.3
+    assert 0.1 < group.attrs["furthest_move"] < 0.4
+
+    universe = mda.Universe(TPR, str(drifting), convert_units=False)
+    protein = universe.select_atoms("protein")
+    universe.trajectory.add_transformations(unwrap(protein), NoJump())
+    reference = np.stack([protein.positions.copy() for _ in universe.trajectory])
+    np.testing.assert_allclose(x, reference, atol=1e-5)
+
+
+def test_values_that_need_no_shift_keep_their_bits(tmp_path: Path) -> None:
+    """Positions differ from the file by whole box vectors or not at all."""
+    add_run(tmp_path / "raw", "a", TPR, XTC)
+    x = zarr.open_group(tmp_path / "raw", mode="r")["a/particles/positions"][:]
+    universe = mda.Universe(TPR, XTC, convert_units=False)
+    protein = universe.select_atoms("protein")
+    stored = np.stack([protein.positions.copy() for _ in universe.trajectory])
+    still = np.abs(x - stored).max(2) < 0.5
+    assert 0.1 < still.mean() < 0.99
+    np.testing.assert_array_equal(x[still], stored[still])
+
+
+def reference_run(raw: Path, trajectory: str, **options) -> zarr.Group:
+    """Import a trajectory and the PLUMED output of the reference run together."""
+    with new_replica(raw, "w", dt=0.02, dt_unit="ps") as replica:
+        source = RUN / trajectory
+        trajectory_to_raw(RUN / "md.tpr", source, replica, selection="all", **options)
+        colvar_to_raw(RUN / "COLVAR", replica)
+    return zarr.open_group(raw, mode="r")["w"]
+
+
+@pytest.mark.parametrize(
+    ("trajectory", "every", "error"), [("md.xtc", 5, 2e-3), ("md.trr", 50, 2e-6)]
+)
+def test_positions_agree_with_plumed_step_by_step(
+    tmp_path: Path, trajectory: str, every: int, error: float
+) -> None:
+    """A distance from the positions equals the one PLUMED printed at the same step."""
+    run = reference_run(tmp_path / "raw", trajectory, timestep=0.002)
+    assert dict(run["particles"].attrs)["every"] == every
+    x, box = (run[f"particles/{k}"][:].astype("f8") for k in ("positions", "box"))
+    apart = np.einsum("ti,tij->tj", x[:, 3] - x[:, 0], np.linalg.inv(box))
+    apart = np.einsum("ti,tij->tj", apart - np.rint(apart), box)
+    distance, printed = np.linalg.norm(apart, axis=1), run["colvar/d1"][:]
+    np.testing.assert_allclose(distance, printed[::every], atol=error)
+    assert np.abs(distance[1:] - printed[:-1:every]).max() > 0.05
+
+
+def test_velocities_and_forces(tmp_path: Path) -> None:
+    """A .trr keeps velocities in nm/ps and forces in kJ/(mol nm)."""
+    run = reference_run(tmp_path / "raw", "md.trr")
+    universe = mda.Universe(RUN / "md.tpr", RUN / "md.trr")  # in Angstrom
+    for name, factor in (("velocities", 0.1), ("forces", 10)):
+        want = np.stack([getattr(f, name).copy() for f in universe.trajectory]) * factor
+        got = run[f"particles/{name}"]
+        np.testing.assert_allclose(got[:], want, rtol=1e-6)
+        assert got.attrs["units"] == {"velocities": "nm/ps"}.get(name, "kJ/(mol nm)")
+    x = run["particles/positions"][:]
+    v = run["particles/velocities"][:]
+    assert np.abs(v).max() < 10 and np.abs(np.diff(x, axis=0)).max() < 1
+
+
+def test_frames_with_other_contents_are_refused(tmp_path: Path) -> None:
+    """Velocities saved at another interval than positions stop the run."""
+    universe = mda.Universe(RUN / "md.tpr", RUN / "md.trr")
+    with mda.Writer(str(tmp_path / "x.trr"), len(universe.atoms)) as writer:
+        for frame in universe.trajectory[:4]:
+            frame.has_velocities = frame.frame % 2 == 0
+            writer.write(universe.atoms)
+    with (
+        pytest.raises(ValueError, match="saved at other steps"),
+        new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ps") as replica,
+    ):
+        trajectory_to_raw(RUN / "md.tpr", tmp_path / "x.trr", replica, selection="all")
+
+
+def test_step_numbers_give_exact_times() -> None:
+    """Long runs need step numbers, which are unwrapped from 32 bits and checked."""
+    steps = 2**31 - 1500 + 500 * np.arange(8)  # passes the largest 32-bit integer
+    exact = steps * 0.002
+    times = exact.astype("f4").astype("f8")
+    stored = (steps + 2**31) % 2**32 - 2**31
+    got, resolution = clock_of(times, stored, 0.002)
+    np.testing.assert_allclose(got, exact, rtol=1e-15)
+    assert resolution < 1e-8 and clock_of(times, stored, None)[1] == 1
+    with pytest.raises(ValueError, match="do not give the file's times"):
+        clock_of(times, stored, 0.0021)
+
+
+def test_one_clock_serves_the_whole_run(tmp_path: Path) -> None:
+    """Positions and collective variables of one run meet in the same windows."""
+    run = reference_run(tmp_path / "raw", "md.xtc")
+    names = ["particles/positions", "colvar/phi"]
+    pack = build_pack(tmp_path / "raw", tmp_path, names, every=5)
+    batch = Windows(pack, ["w"], n=3, lag=10)[[0, 7]]
+    assert batch.x["particles/positions"].shape == (2, 3, 663, 3)
+    np.testing.assert_array_equal(batch.start, [0, 35])
+    want = run["colvar/phi"][:][[[0, 10, 20], [35, 45, 55]]]
+    np.testing.assert_array_equal(batch.x["colvar/phi"], want.astype("f4"))
+
+
+@pytest.mark.parametrize("trajectory", ["md.xtc", "md.trr"])
+def test_xtc_there_and_back(tmp_path: Path, trajectory: str) -> None:
+    """One export rounds to 0.001 nm; after that, nothing changes any more."""
+    source, runs = RUN / trajectory, []
+    for i in range(3):
+        with new_replica(tmp_path / f"raw{i}", "r", dt=0.02, dt_unit="ps") as replica:
+            trajectory_to_raw(RUN / "md.tpr", source, replica, selection="all")
+        runs.append(replica["particles"])
+        source = tmp_path / f"{i}.xtc"
+        written = raw_to_xtc(replica, source)
+        assert written == [source.with_suffix(".gro"), source]
+    x = [run["positions"][:] for run in runs]
+    assert 0 < np.abs(x[1] - x[0]).max() < 0.0005 + 1e-6
+    for name in ("positions", "box"):
+        assert runs[1][name].attrs["sha256"] == runs[2][name].attrs["sha256"]
+    np.testing.assert_array_equal(runs[1]["box"][:], runs[0]["box"][:])
+    for key in ("every", "offset"):
+        assert len({run.attrs[key] for run in runs}) == 1
+    assert (tmp_path / "1.xtc").read_bytes() == (tmp_path / "2.xtc").read_bytes()
+    assert (tmp_path / "1.gro").read_text() == (tmp_path / "2.gro").read_text()
+
+
+def test_xtc_of_a_selection_in_a_skewed_box(tmp_path: Path, drifting: Path) -> None:
+    """The pair of files opens together, with the right atoms, box and times."""
+    add_run(tmp_path / "raw", "a", TPR, drifting)
+    replica = zarr.open_group(tmp_path / "raw", mode="r")["a"]
+    structure, trajectory = raw_to_xtc(replica, tmp_path / "a.xtc")
+    both = mda.Universe(str(structure), str(trajectory), convert_units=False)
+    want = mda.Universe(TPR, str(drifting), convert_units=False)
+    protein = want.select_atoms("protein")
+    assert both.atoms.names.tolist() == protein.names.tolist()
+    assert both.atoms.resids.tolist() == protein.resids.tolist()
+    x = replica["particles/positions"][:]
+    for i, (got, ref) in enumerate(zip(both.trajectory, want.trajectory, strict=True)):
+        np.testing.assert_allclose(got.positions, x[i], atol=0.00051)
+        np.testing.assert_array_equal(got.dimensions, ref.dimensions)
+        assert got.time == pytest.approx(ref.time, rel=1e-6)
+    alone = mda.Universe(str(structure), convert_units=False)
+    np.testing.assert_allclose(alone.atoms.positions, x[0], atol=0.00051)
+    want.trajectory[0]
+    np.testing.assert_allclose(alone.dimensions, want.dimensions, atol=1e-3)
+
+
+def test_runs_without_a_box(tmp_path: Path) -> None:
+    """A molecule in vacuum has no box to be whole in, and goes both ways."""
+    x = np.random.default_rng(0).normal(size=(6, 663, 3)).round(3).astype("f4") * 9
+    with XTCFile(str(tmp_path / "vacuum.xtc"), "w") as f:
+        for i in range(6):
+            f.write(x[i], np.zeros((3, 3), "f4"), i, 0.5 * i, 1000)
+    source, seen = tmp_path / "vacuum.xtc", []
+    for i in range(2):
+        with new_replica(tmp_path / f"raw{i}", "r", dt=0.5, dt_unit="ps") as replica:
+            trajectory_to_raw(RUN / "md.tpr", source, replica, selection="all")
+        group = replica["particles"]
+        assert sorted(group.array_keys()) == ["positions"]
+        assert "furthest_move" not in group.attrs
+        seen.append(group["positions"].attrs["sha256"])
+        source = raw_to_xtc(replica, tmp_path / f"{i}.xtc")[1]
+    np.testing.assert_allclose(group["positions"][:], x, atol=0.00051)
+    assert seen[0] == seen[1]
+
+
+def predicted(raw: Path, x: np.ndarray, *, units="nm", clock=(5, 10), **attributes):
+    """Write positions that no simulation gave, without a topology."""
+    with new_replica(raw, "r", **attributes) as replica:
+        every, offset = clock
+        group = replica.create_group("m", attributes={"every": every, "offset": offset})
+        write_array(group, "x", x.astype("f4"), units=units)
+    return replica
+
+
+def labels(path: Path) -> list[tuple[int, float]]:
+    """Return the step number and time of each frame of an .xtc file."""
+    with XTCFile(str(path)) as f:
+        return [(frame.step, frame.time) for frame in f]
+
+
+def test_times_and_step_numbers_of_an_xtc(tmp_path: Path) -> None:
+    """Frames carry ps and 32-bit steps, which the importer reads back."""
+    x = np.zeros((3, 4, 3))
+    replica = predicted(tmp_path / "a", x, dt=2, dt_unit="ns", t0=1)
+    assert raw_to_xtc(replica, tmp_path / "a.xtc", positions="m/x") == [
+        tmp_path / "a.xtc"
+    ]
+    assert labels(tmp_path / "a.xtc") == [(10, 21e3), (15, 31e3), (20, 41e3)]
+    raw_to_xtc(replica, tmp_path / "b.xtc", positions="m/x", timestep=0.5)
+    assert [step for step, _ in labels(tmp_path / "b.xtc")] == [42000, 62000, 82000]
+    with pytest.raises(ValueError, match="do not fall on steps of 0.299 ps"):
+        raw_to_xtc(replica, tmp_path / "c.xtc", positions="m/x", timestep=0.299)
+
+    replica = predicted(tmp_path / "b", x, dt=1, dt_unit="ps", clock=(2**29, 2**30))
+    raw_to_xtc(replica, tmp_path / "d.xtc", positions="m/x")
+    steps, times = map(np.array, zip(*labels(tmp_path / "d.xtc"), strict=True))
+    assert steps.tolist() == [2**30, 2**30 + 2**29, -(2**31)]
+    np.testing.assert_array_equal(clock_of(times, steps, 1.0)[0], times)
+
+
+def test_bad_xtc_exports_leave_nothing(tmp_path: Path) -> None:
+    """What an .xtc cannot hold, damage and existing files raise."""
+    clock = {"dt": 1, "dt_unit": "ps"}
+    x = np.zeros((3, 4, 3))
+    good = predicted(tmp_path / "a", x, **clock)
+    folder = tmp_path / "out"
+    folder.mkdir()
+    cases = [
+        (good, "a.trr", "must end in .xtc"),
+        (predicted(tmp_path / "b", x, units="A", **clock), "a.xtc", "in nm"),
+        (predicted(tmp_path / "c", x[..., :2], **clock), "a.xtc", "in nm"),
+        (predicted(tmp_path / "d", x * np.nan, **clock), "a.xtc", "not finite"),
+        (predicted(tmp_path / "g", x - 3e6, **clock), "a.xtc", "or beyond 8192 nm"),
+    ]
+    boxed = predicted(tmp_path / "h", x, **clock)
+    write_array(boxed["m"], "box", np.full((3, 3, 3), np.nan, "f4"), units="nm")
+    cases.append((boxed, "a.xtc", "box not finite"))
+    named = predicted(tmp_path / "i", x - 1500, **clock)
+    write_array(named.create_group("topology"), "resids", np.ones(4, "i8"))
+    named["topology"].attrs.update(dict.fromkeys(("names", "resnames"), ["C"] * 4))
+    named["topology"].attrs["selection"] = "all"
+    cases.append((named, "a.xtc", "no room for positions beyond 1000 nm"))
+    gappy = predicted(tmp_path / "e", x, **clock)
+    write_array(gappy["m"], "x_ok", np.ones((3, 4), bool))
+    cases.append((gappy, "a.xtc", "has gaps"))
+    edited = predicted(tmp_path / "f", x, **clock)
+    edited["m/x"][1, 1, 1] = 5
+    cases.append((edited, "a.xtc", "differ from what was sealed"))
+    for replica, name, error in cases:
+        with pytest.raises(ValueError, match=error):
+            raw_to_xtc(replica, folder / name, positions="m/x")
+        assert not list(folder.iterdir())
+    raw_to_xtc(good, folder / "a.xtc", positions="m/x")
+    with pytest.raises(FileExistsError, match="a.xtc"):
+        raw_to_xtc(good, folder / "a.xtc", positions="m/x")

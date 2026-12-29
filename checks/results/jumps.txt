@@ -1,0 +1,20 @@
+adenylate kinase, shifted by a sixth of a box length per frame and wrapped again
+box 8.00 nm, shift 1.33 nm
+  whole in each frame only: centre moves by 1.35 1.35 1.37 6.79 1.21 1.28 1.36 1.23 1.36 nm per frame
+  trajectory.py: centre moves by 1.35 1.35 1.37 1.23 1.20 1.27 1.36 1.24 1.36 nm per frame
+reference run: 663 atoms of water, 201 frames
+  largest step, values altered by less than a box, bytes per atom per frame
+  as stored in the .xtc        2.07 nm    0.0%   4.11
+  the same, read in Angstrom   2.07 nm   13.6%   4.38
+  whole in each frame          2.07 nm    0.2%   4.40
+  the same, then NoJump        0.27 nm   32.5%   5.66
+  trajectory.py                0.28 nm    0.0%   5.18
+  distance between two atoms: from the stored positions, against PLUMED's column
+    md.xtc: differ by at most 0.001130 nm; one frame off, 0.156 nm
+    md.trr: differ by at most 0.000000 nm; one frame off, 0.198 nm
+  written as .xtc again
+    from md.xtc: positions differ by at most 0.000499 nm
+    from md.trr: positions differ by at most 0.000500 nm
+    size against the original .xtc: 0.978
+  export: 14293 frames per second
+  import: 2196 frames per second

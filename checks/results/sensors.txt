@@ -1,0 +1,18 @@
+LeRobot, lerobot/pusht
+  v3.0: 1 files, 659 KiB; 36 episodes/s into 2473 files, 1086 KiB
+  v2.1: 206 files, 1996 KiB; 35 episodes/s into 2473 files, 1086 KiB
+  same seals from both: True, 1030
+  pack: 413 files, 635 KiB; 25238 triplets, 10 open files
+HDF5, D4RL hopper-medium-v2
+  2186 episodes in 3 arrays of 1000000 rows; 33 episodes/s imported and compared
+  robomimic lift: 200 episodes, 9666 rows, compared
+CF, against xarray's own decoding
+  buoy: 655850 values, 0 differ; 39.5% missing, 97 of 50547 rows absent; 2763 KiB into 58 files, 280 KiB
+  ebas: 1866876 values, 0 differ; 5.1% missing, 0 of 155573 rows absent; 13583 KiB into 34 files, 919 KiB
+  air: 3869000 values, 0 differ; 0.0% missing, 0 of 2920 rows absent; 7570 KiB into 8 files, 3656 KiB
+  air, as packed int16: 2 files, 3143 KiB
+  air, unpacked: 2 files, 3654 KiB
+Speed, one FP32 array of 512 MiB, a random walk of 64 channels
+  write_array: 146 MiB/s
+  hdf5_to_raw: 133 MiB/s
+  xarray_to_raw: 132 MiB/s

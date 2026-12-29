@@ -1,0 +1,26 @@
+; water at constant pressure, in a box small enough to cross
+title                 = water, a = b
+integrator            = md
+dt                    = 0.002   ; ps
+nsteps                = 10000
+nstxout-compressed    = 50
+nstxout               = 500
+nstvout               = 500
+nstfout               = 500
+cutoff-scheme         = Verlet
+rcoulomb              = 0.8
+rvdw                  = 0.8
+coulombtype           = PME
+constraints           = h-bonds
+Tcoupl                = V-rescale
+tc_grps               = System
+tau_t                 = 0.1
+ref_t                 = 330
+pcoupl                = C-rescale
+tau-p                 = 1.0
+compressibility       = 4.5e-5
+ref-p                 = 1.0
+gen-vel               = yes
+gen-temp              = 330
+comm-mode             = none
+define                =          ; empty, so the default applies

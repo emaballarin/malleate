@@ -1,0 +1,7 @@
+343 MiB of FP32 random walks rounded to 0.001, 2 cores, files cached
+  write_array                         130 MiB/s
+  read back with Zarr only            875 MiB/s
+  verify                              537 MiB/s
+  build_pack                          219 MiB/s
+  verify_pack                        1498 MiB/s
+  build_pack, seals not checked       258 MiB/s

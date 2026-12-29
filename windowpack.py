@@ -1,0 +1,594 @@
+"""Pack sealed Zarr replicas into memory-mapped files and index windows over them.
+
+Raw layout is `<replica>/<group>/<variable>`, time first, written by `rawstore`. The
+group attributes `every` and `offset` (in base steps, default 1 and 0) give the clock
+its variables share. An optional boolean `<variable>_ok`, matching the variable's
+leading dimensions, marks the readings that exist. Without it the variable counts as
+complete, and packing fails on a value that is not finite.
+
+A pack is a folder `<out>/<hash>/pack.json` that points at one safetensors file per
+replica in `<out>/files/`. Files are named after their inputs, so packs share them.
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import mmap
+import os
+import tempfile
+from collections.abc import Callable, Sequence
+from contextlib import suppress
+from functools import cached_property
+from pathlib import Path
+from typing import IO, NamedTuple
+
+import numpy as np
+import zarr
+from zarr.storage import StoreLike
+
+from rawstore import new_replica, read_blocks, seal_of, write_array
+
+PACK_FORMAT = 2  # raise it whenever the same inputs would give different files
+BLOCK = 32 << 20  # bytes of raw data handled at once; it affects rounding of moments
+DTYPES = {"F32": np.dtype("<f4"), "F64": np.dtype("<f8"), "I64": np.dtype("<i8")}
+CODES = {dtype: code for code, dtype in DTYPES.items()}
+
+
+def map_tensors(path: Path) -> dict[str, np.ndarray]:
+    """Map a safetensors file read-only, and return its tensors as views of the map.
+
+    One map per file, which does not keep the file open: a dataset can have more
+    replicas than a process may have open files.
+    """
+    with open(path, "rb") as f:
+        size = int.from_bytes(f.read(8), "little")
+        header = json.loads(f.read(size))
+        data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
+    header.pop("__metadata__", None)
+    return {
+        name: np.ndarray(
+            tuple(h["shape"]),
+            DTYPES[h["dtype"]],
+            data,
+            offset=8 + size + h["data_offsets"][0],
+        )
+        for name, h in header.items()
+    }
+
+
+def request_rows(tensor: np.ndarray, rows: np.ndarray) -> None:
+    """Ask the kernel to start reading these rows, all at once, without waiting."""
+    row, page = tensor.strides[0], mmap.PAGESIZE
+    offset = tensor.ctypes.data - np.frombuffer(tensor.base, np.uint8).ctypes.data
+    first = offset + rows.ravel() * row
+    for lo, hi in zip((first // page * page).tolist(), (first + row).tolist()):
+        tensor.base.madvise(mmap.MADV_WILLNEED, lo, hi - lo)
+
+
+def write_header(
+    f: IO[bytes], specs: dict[str, tuple[np.dtype, tuple[int, ...]]]
+) -> dict[str, int]:
+    """Write a safetensors header and return where each tensor's bytes start."""
+    header, end = {}, 0
+    for name, (dtype, shape) in specs.items():
+        begin, end = end, end + math.prod(shape) * dtype.itemsize
+        header[name] = {
+            "dtype": CODES[dtype],
+            "shape": list(shape),
+            "data_offsets": [begin, end],
+        }
+    text = json.dumps(header).encode()
+    text += b" " * (-len(text) % 8)
+    f.write(len(text).to_bytes(8, "little") + text)
+    return {k: 8 + len(text) + h["data_offsets"][0] for k, h in header.items()}
+
+
+def publish(path: Path, write: Callable[[IO[bytes]], None]) -> None:
+    """Fill a private temporary file, then name it in one step unless the name is taken.
+
+    The first finished file wins, so what is recorded about it stays true.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".partial")
+    try:
+        with open(fd, "w+b") as f:
+            write(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(name, 0o644)
+        with suppress(FileExistsError):
+            os.link(name, path)
+    finally:
+        os.unlink(name)
+
+
+def file_digest(path: Path) -> str:
+    """Return the SHA-256 of a file."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def plan_variable(replica: zarr.Group, name: str, spec: dict) -> dict:
+    """Find a variable's array, masks and clock, and refuse what the clock cannot do."""
+    array, clock = replica[name], replica[name.rpartition("/")[0]].attrs
+    if (axes := array.metadata.dimension_names) and axes[0] != "time":
+        raise ValueError(f"{array.path} is not a time series: its axes are {axes}")
+    e, o = int(clock.get("every", 1)), int(clock.get("offset", 0))
+    every, offset, average = spec["every"], spec["offset"], spec["average"]
+    if every % e or (offset - o) % e or offset < o:
+        raise ValueError(
+            f"{array.path} is read every {e} steps from {o}: "
+            f"it has no readings every {every} from {offset}"
+        )
+    if average > 1 and average % e:
+        raise ValueError(f"{array.path}: cannot average {average} of every {e} steps")
+    names = [f"{name}_{m}" for m in dict.fromkeys(("ok", spec["mask"]))]
+    if names[-1] not in replica and spec["mask"] != "ok":
+        raise KeyError(f"mask {replica.name}/{names[-1]} does not exist")
+    window = max(1, average // e)
+    rule = {k: array.attrs[k] for k in ("reduce", "range") if k in array.attrs}
+    return {
+        "array": array,
+        "masks": [replica[m] for m in names if m in replica],
+        "begin": (offset - o) // e,
+        "size": every // e,
+        "window": window,
+        "rule": rule if window > 1 else {},
+    }
+
+
+def file_key(plans: dict[str, dict], spec: dict) -> str:
+    """Hash everything that decides a replica's file: contents, clock, rules, format."""
+    inputs = {
+        name: [seal_of(p["array"]), [seal_of(m) for m in p["masks"]]]
+        + [p[k] for k in ("begin", "size", "window", "rule")]
+        for name, p in plans.items()
+    }
+    rest = {k: spec[k] for k in ("min_block", "dtype")}
+    text = json.dumps([PACK_FORMAT, inputs, rest], sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def check(
+    x: np.ndarray, parts: list[np.ndarray], array: zarr.Array, lo: int, limit: int
+) -> np.ndarray | None:
+    """Join the masks of one block, and refuse readings that are not finite or exact."""
+    ok = None
+    for part in parts:
+        if part.dtype != bool or part.shape != x.shape[: part.ndim]:
+            raise ValueError(f"{array.path}: a mask is not boolean or does not match")
+        part = part.reshape(part.shape + (1,) * (x.ndim - part.ndim))
+        ok = part if ok is None else ok & part
+    bad = ~np.isfinite(x) if ok is None else ok & ~np.isfinite(x)
+    if bad.any():
+        first = lo + int(np.argwhere(bad)[0, 0])
+        raise ValueError(
+            f"{array.path}: {int(bad.sum())} readings that should exist are not "
+            f"finite, first at step {first} (diverged run or missing mask)"
+        )
+    if x.dtype.kind in "iu" and (x.max() > limit or x.min() < -limit):
+        raise ValueError(f"{array.path}: integers beyond {limit} would be rounded")
+    return None if ok is None else np.broadcast_to(ok, x.shape)
+
+
+def reduce_blocks(
+    x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: float
+) -> tuple[np.ndarray, float]:
+    """Average axis 1; blocks with too few readings become NaN.
+
+    Also return the shortest resultant of a circular average: near 0, the angles in some
+    block cancel and its mean direction is arbitrary.
+    """
+    how, shortest = rule.get("reduce"), 1.0
+    x = x.astype(np.float64)
+    w = np.ones(x.shape, bool) if ok is None else ok
+    count = w.sum(1)
+    enough = count >= max(1, math.ceil(min_block * x.shape[1]))
+
+    def mean(v: np.ndarray) -> np.ndarray:
+        """Average the present entries of each block."""
+        return np.where(w, v, 0.0).sum(1) / np.maximum(count, 1)
+
+    if how == "mean":
+        y = mean(x)
+    elif how == "circular":
+        lo, hi = (np.asarray(v, np.float64) for v in rule["range"])
+        scale = 2 * np.pi / (hi - lo)
+        s, c = mean(np.sin((x - lo) * scale)), mean(np.cos((x - lo) * scale))
+        y = lo + np.mod(np.arctan2(s, c) / scale, hi - lo)
+        shortest = float(np.hypot(s, c).min(where=enough, initial=1.0))
+    elif how == "last":
+        y = np.where(w[:, -1], x[:, -1], np.nan)
+    else:
+        raise ValueError(
+            f"cannot average a variable whose `reduce` attribute is {how!r}"
+        )
+    return np.where(enough, y, np.nan), shortest
+
+
+def cast(y: np.ndarray, dtype: np.dtype, rule: dict, path: str) -> np.ndarray:
+    """Convert to the pack's dtype, refusing overflow and staying inside the range."""
+    with np.errstate(over="ignore"):
+        out = y.astype(dtype)
+    if (np.isinf(out) & np.isfinite(y)).any():
+        raise ValueError(f"{path}: values overflow {dtype}, pack as '<f8'")
+    if rule.get("reduce") == "circular":
+        lo, hi = (np.asarray(v, dtype) for v in rule["range"])
+        out = np.where(out >= hi, lo, out)
+    return out
+
+
+class Moments:
+    """Count, mean and summed squared deviation per channel, merged block by block."""
+
+    def __init__(self, shape: tuple[int, ...]) -> None:
+        """Start from no readings."""
+        self.count = np.zeros(shape, "<i8")
+        self.mean, self.m2 = np.zeros(shape, "<f8"), np.zeros(shape, "<f8")
+
+    def add(self, count: np.ndarray, mean: np.ndarray, m2: np.ndarray) -> None:
+        """Merge the moments of another set of readings."""
+        total = self.count + count
+        share, delta = count / np.maximum(total, 1), mean - self.mean
+        self.m2 += m2 + delta**2 * self.count * share
+        self.mean += delta * share
+        self.count = total
+
+    def add_block(self, y: np.ndarray) -> None:
+        """Merge steps along axis 0, ignoring NaN."""
+        ok = np.isfinite(y)
+        if ok.all():
+            mean = y.mean(0, dtype="f8")
+            self.add(np.full(mean.shape, len(y)), mean, np.square(y - mean).sum(0))
+            return
+        count = ok.sum(0)
+        mean = np.where(ok, y, 0.0).sum(0, dtype="f8") / np.maximum(count, 1)
+        self.add(count, mean, np.square(np.where(ok, y - mean, 0.0)).sum(0))
+
+
+def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) -> None:
+    """Write one replica's variables on the pack's clock, with their moments."""
+    dtype, small, big = np.dtype(spec["dtype"]), {}, {}
+    for name, p in plans.items():
+        shape = p["array"].shape[1:]
+        big[name] = dtype, (steps, *shape)
+        small[f"{name}.count"] = DTYPES["I64"], shape
+        small[f"{name}.mean"] = small[f"{name}.m2"] = DTYPES["F64"], shape
+        if p["masks"]:
+            small[f"{name}.n_ok"] = DTYPES["I64"], (steps,)
+        if p["rule"].get("reduce") == "circular":
+            small[f"{name}.shortest_resultant"] = DTYPES["F64"], (1,)
+    begins = write_header(f, small | big)
+    for name, p in plans.items():
+        array, size, window = p["array"], p["size"], p["window"]
+        moments, n_ok, shortest = Moments(array.shape[1:]), [], 1.0
+        limit = 2 ** (np.finfo(dtype if window == 1 else "f8").nmant + 1)
+        width = size * math.prod(array.shape[1:]) * array.dtype.itemsize
+        chunk = max(1, BLOCK // width)
+        starts = [p["begin"] + i * size for i in range(0, steps, chunk)]
+        end = min(p["begin"] + steps * size, array.shape[0])
+        cuts = sorted({0, *starts, end, array.shape[0]})
+        f.seek(begins[name])
+        readers = [read_blocks(a, cuts) for a in (array, *p["masks"])]
+        for lo, (x, *parts) in zip(cuts, zip(*readers, strict=True)):
+            if not p["begin"] <= lo < end:
+                continue
+            ok = check(x, parts, array, lo, limit)
+            if window == 1:
+                y = x[::size] if ok is None else np.where(ok, x, np.nan)[::size]
+            else:
+                n = 1 + (len(x) - window) // size
+                rows = size * np.arange(n)[:, None] + np.arange(window)
+                gaps = None if ok is None else ok[rows]
+                y, r = reduce_blocks(x[rows], gaps, p["rule"], spec["min_block"])
+                shortest = min(r, shortest)
+            y = cast(y, dtype, p["rule"], array.path)
+            f.write(np.ascontiguousarray(y))
+            moments.add_block(y)
+            n_ok.append(np.isfinite(y).reshape(len(y), -1).sum(1))
+        found = {"count": moments.count, "mean": moments.mean, "m2": moments.m2}
+        if p["masks"]:
+            found["n_ok"] = np.concatenate(n_ok)
+        if f"{name}.shortest_resultant" in small:
+            found["shortest_resultant"] = np.array([shortest])
+        for key, value in found.items():
+            f.seek(begins[f"{name}.{key}"])
+            f.write(value.astype(small[f"{name}.{key}"][0]))
+
+
+def pack_replica(replica: zarr.Group, files: Path, spec: dict) -> dict[str, object]:
+    """Write a replica's file unless it exists, and return its entry for `pack.json`."""
+    plans = {name: plan_variable(replica, name, spec) for name in spec["variables"]}
+    spans = [
+        (p["array"].shape[0] - p["begin"] - p["window"]) // p["size"] + 1
+        for p in plans.values()
+    ]
+    steps = min(spans)
+    if steps < 1 or max(spans) - steps > 1:
+        raise ValueError(f"{replica.name}: variables span {spans} pack steps")
+    path = files / f"{replica.basename}-{file_key(plans, spec)}.safetensors"
+    facts = path.with_suffix(".json")
+    if not path.exists():
+        publish(path, lambda f: write_replica(f, plans, steps, spec))
+    if not facts.exists():
+        found = {"sha256": file_digest(path), "bytes": path.stat().st_size}
+        found["shortest_resultant"] = {
+            name.removesuffix(".shortest_resultant"): float(tensor[0])
+            for name, tensor in map_tensors(path).items()
+            if name.endswith(".shortest_resultant")
+        }
+        publish(facts, lambda f: f.write(json.dumps(found).encode()))
+    clock = {k: replica.attrs[k] for k in ("dt", "dt_unit", "t0") if k in replica.attrs}
+    return {"file": path.name} | json.loads(facts.read_text()) | clock
+
+
+def build_pack(
+    raw: StoreLike | zarr.Group,
+    out: str | Path,
+    variables: Sequence[str],
+    *,
+    replicas: Sequence[str] | None = None,
+    every: int = 1,
+    offset: int = 0,
+    average: int = 1,
+    mask: str = "ok",
+    min_block: float = 0.5,
+    dtype: str = "<f4",
+) -> Path:
+    """Build, or complete, a pack and return its folder.
+
+    One step in `every` is kept, as the mean of the first `average` base steps from it.
+    `mask` names an extra `<variable>_<mask>` to apply on top of `<variable>_ok`. A mean
+    needs a fraction `min_block` of its readings, else it counts as missing. Any number
+    of processes may call this at once.
+    """
+    if not 1 <= average <= every:
+        raise ValueError(f"average must be between 1 and every={every}, got {average}")
+    root = raw if isinstance(raw, zarr.Group) else zarr.open_group(raw, mode="r")
+    names = sorted(root.group_keys() if replicas is None else set(replicas))
+    if unfinished := [r for r in names if not root[r].attrs.get("complete")]:
+        raise ValueError(f"unfinished replicas, exclude or rewrite them: {unfinished}")
+    spec = {
+        "format": PACK_FORMAT,
+        "variables": list(variables),
+        "every": every,
+        "offset": offset,
+        "average": average,
+        "mask": mask,
+        "min_block": min_block,
+        "dtype": dtype,
+    }
+    out = Path(out)
+    entries = {r: pack_replica(root[r], out / "files", spec) for r in names}
+    text = json.dumps(spec | {"replicas": entries}, indent=2, sort_keys=True)
+    pack = out / hashlib.sha256(text.encode()).hexdigest()[:16]
+    if not (pack / "pack.json").exists():
+        publish(pack / "pack.json", lambda f: f.write(text.encode()))
+    return pack
+
+
+def read_spec(pack: str | Path) -> dict:
+    """Read `pack.json`, refusing other formats."""
+    path = Path(pack) / "pack.json"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} does not exist: run build_pack")
+    spec = json.loads(path.read_text())
+    if spec.get("format") != PACK_FORMAT:
+        raise ValueError(f"{path} has format {spec.get('format')}, not {PACK_FORMAT}")
+    return spec
+
+
+def replica_path(pack: str | Path, replica: str) -> Path:
+    """Return the safetensors file that holds a replica."""
+    entry = read_spec(pack)["replicas"][replica]
+    return Path(pack).parent / "files" / entry["file"]
+
+
+def verify_pack(pack: str | Path) -> list[str]:
+    """Reread a pack, which also caches it, and return the replicas that are damaged."""
+    entries = read_spec(pack)["replicas"]
+    return [
+        r
+        for r, e in entries.items()
+        if file_digest(replica_path(pack, r)) != e["sha256"]
+    ]
+
+
+def statistics(
+    pack: str | Path, replicas: Sequence[str]
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Return each variable's per-channel mean and standard deviation over replicas.
+
+    Pass training replicas only. Nothing is reread: packing stored the moments.
+    """
+    found = {}
+    for name in read_spec(pack)["variables"]:
+        total = None
+        for replica in replicas:
+            t = map_tensors(replica_path(pack, replica))
+            total = total or Moments(t[f"{name}.count"].shape)
+            if t[f"{name}.count"].shape != total.count.shape:
+                raise ValueError(f"{name}: {replica} differs in shape")
+            total.add(*(np.asarray(t[f"{name}.{k}"]) for k in ("count", "mean", "m2")))
+        found[name] = total.mean, np.sqrt(total.m2 / np.maximum(total.count, 1))
+    return found
+
+
+def pack_to_raw(pack: str | Path, raw: StoreLike | zarr.Group) -> None:
+    """Write a pack back as a raw store: what the pack holds, not what it came from."""
+    spec = read_spec(pack)
+    origin = {"from_pack": Path(pack).name, "average": spec["average"]}
+    for replica, entry in spec["replicas"].items():
+        tensors = map_tensors(replica_path(pack, replica))
+        clock = {k: entry[k] for k in ("dt", "dt_unit", "t0") if k in entry}
+        with new_replica(raw, replica, **clock, **origin) as root:
+            for name in spec["variables"]:
+                parent, _, leaf = name.rpartition("/")
+                group = root.require_group(parent)
+                group.update_attributes({k: spec[k] for k in ("every", "offset")})
+                write_array(group, leaf, tensors[name])
+                if f"{name}.n_ok" in tensors:
+                    write_array(group, f"{leaf}_ok", np.isfinite(tensors[name]))
+
+
+def valid_starts(ok: np.ndarray, n: int, lag: int, stride: int = 1) -> np.ndarray:
+    """Return the start steps of n-tuples spaced by lag whose every step is valid."""
+    m = len(ok) - (n - 1) * lag
+    if m <= 0:
+        return np.empty(0, np.int64)
+    v = ok[:m].copy()
+    for i in range(1, n):
+        v &= ok[i * lag : i * lag + m]
+    s = np.flatnonzero(v)
+    return s[s % stride == 0]
+
+
+class Batch(NamedTuple):
+    """Windows `x[variable]` of shape (batch, n, ...); `ok` is None if all are complete.
+
+    Missing readings and padding are 0 in `x` and False in `ok`. `replica` indexes the
+    list given to `Windows`. `start` is in base steps.
+    """
+
+    x: dict[str, np.ndarray]
+    ok: dict[str, np.ndarray] | None
+    replica: np.ndarray
+    start: np.ndarray
+
+
+class Windows:
+    """Map integers to windows of `n` steps, `lag` base steps apart, within a replica.
+
+    A window is kept if, at each of its steps, a fraction `min_present` of its replica's
+    channels was read: 1 keeps complete windows only, 0 keeps every window. With `pad`,
+    replicas of different shapes are padded to the largest; padding counts as missing.
+    Set `prefetch` if the pack does not fit in memory: it requests all rows of a batch
+    from the disk together, and slows down batches that are already in memory.
+    """
+
+    def __init__(
+        self,
+        pack: str | Path,
+        replicas: Sequence[str],
+        n: int,
+        lag: int,
+        *,
+        stride: int | None = None,
+        min_present: float = 1.0,
+        pad: bool = False,
+        prefetch: bool = False,
+    ) -> None:
+        """Index the windows of the given replicas."""
+        spec = read_spec(pack)
+        self.every, self.offset = spec["every"], spec["offset"]
+        self.variables, self.n = spec["variables"], n
+        stride = self.every if stride is None else stride
+        if n < 1 or min(lag, stride) < 1 or lag % self.every or stride % self.every:
+            raise ValueError(
+                f"lag and stride must be positive multiples of {self.every}"
+            )
+        self.lag, self.stride = lag // self.every, stride // self.every
+        self.paths = [replica_path(pack, r) for r in replicas]
+        self.prefetch = prefetch
+
+        entries = [spec["replicas"][r] for r in replicas]
+        self.dt, self.dt_unit = entries[0]["dt"], entries[0]["dt_unit"]
+        for r, e in zip(replicas, entries, strict=True):
+            same = np.isclose(e["dt"], self.dt, rtol=1e-3, atol=0)
+            if e["dt_unit"] != self.dt_unit or not same:
+                raise ValueError(
+                    f"{r} has a step of {e['dt']} {e['dt_unit']}, "
+                    f"{replicas[0]} of {self.dt} {self.dt_unit}"
+                )
+        shapes = {tuple(m[v].shape[1:] for v in self.variables) for m in self.maps}
+        ranks = {tuple(map(len, s)) for s in shapes}
+        if len(ranks) > 1 or (len(shapes) > 1 and not pad):
+            raise ValueError(
+                f"replicas differ in shape, pad them or make one Windows each: {shapes}"
+            )
+        self.shapes = [
+            tuple(map(max, *s)) if len(s) > 1 else s[0] for s in zip(*shapes)
+        ]
+        self.padded = len(shapes) > 1
+        self.tables, sizes, masked = [], [], False
+        for tensors in self.maps:
+            steps, table = len(tensors[self.variables[0]]), None
+            has_mask = any(f"{v}.n_ok" in tensors for v in self.variables)
+            masked |= has_mask
+            if has_mask and min_present > 0:
+                width = {v: math.prod(tensors[v].shape[1:]) for v in self.variables}
+                present = sum(tensors.get(f"{v}.n_ok", w) for v, w in width.items())
+                usable = np.asarray(present >= min_present * sum(width.values()))
+                table = valid_starts(usable, n, self.lag, self.stride)
+            self.tables.append(table)
+            room = steps - (n - 1) * self.lag
+            sizes.append(
+                max(0, -(-room // self.stride)) if table is None else len(table)
+            )
+        self.edges = np.cumsum([0, *sizes])
+        self.partial = self.padded or (masked and min_present < 1)
+        if not self.edges[-1]:
+            raise ValueError("no window fits")
+
+    @cached_property
+    def maps(self) -> list[dict[str, np.ndarray]]:
+        """Open the replicas' files, once per process."""
+        maps = [map_tensors(p) for p in self.paths]
+        if self.prefetch:  # read only what is requested, nothing ahead of it
+            for tensors in maps:
+                for v in self.variables:
+                    tensors[v].base.madvise(mmap.MADV_RANDOM)
+        return maps
+
+    def __getstate__(self) -> dict:
+        """Leave the maps out: pickling them would copy their data to each worker."""
+        return {k: v for k, v in self.__dict__.items() if k != "maps"}
+
+    def __len__(self) -> int:
+        """Return the number of windows."""
+        return int(self.edges[-1])
+
+    def __getitem__(self, index: Sequence[int] | np.ndarray) -> Batch:
+        """Gather the windows at a one-dimensional array of indices."""
+        index = np.asarray(index, np.int64)
+        if index.ndim != 1 or (index < 0).any() or (index >= len(self)).any():
+            raise IndexError(f"expected 1-D indices in [0, {len(self)})")
+        replica = np.searchsorted(self.edges, index, side="right") - 1
+        local, start = index - self.edges[replica], np.empty_like(index)
+        x = {
+            v: np.empty((len(index), self.n, *shape), self.maps[0][v].dtype)
+            for v, shape in zip(self.variables, self.shapes, strict=True)
+        }
+        if self.padded:
+            for a in x.values():
+                a.fill(np.nan)
+        plan = []
+        for r in np.unique(replica):
+            rows, table = np.flatnonzero(replica == r), self.tables[r]
+            s = local[rows] * self.stride if table is None else table[local[rows]]
+            start[rows] = s
+            plan.append((r, rows, s[:, None] + self.lag * np.arange(self.n)))
+        if self.prefetch:
+            for r, _, t in plan:
+                for v in self.variables:
+                    request_rows(self.maps[r][v], t)
+        for r, rows, t in plan:
+            for v in self.variables:
+                m = self.maps[r][v]
+                x[v][(rows, slice(None), *map(slice, m.shape[1:]))] = m[t]
+        ok = None
+        if self.partial:
+            ok = {v: np.isfinite(a) for v, a in x.items()}
+            x = {v: np.where(ok[v], a, a.dtype.type(0)) for v, a in x.items()}
+        return Batch(x, ok, replica, self.offset + self.every * start)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Check a pack against its recorded SHA-256, and cache it in memory."
+    )
+    parser.add_argument("pack", type=Path)
+    damaged = verify_pack(parser.parse_args().pack)
+    print(f"damaged: {damaged}" if damaged else "all files match")
+    raise SystemExit(bool(damaged))

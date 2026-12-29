@@ -1,0 +1,6 @@
+#include "oplsaa.ff/forcefield.itp"
+#include "oplsaa.ff/spce.itp"
+[ system ]
+water in water
+[ molecules ]
+SOL               221

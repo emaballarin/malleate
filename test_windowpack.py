@@ -1,0 +1,563 @@
+"""Check packs and windows against direct indexing, and check that damage is refused."""
+
+import multiprocessing
+import pickle
+import resource
+import shutil
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+import zarr
+from safetensors.numpy import load_file
+from zarr.errors import ChunkNotFoundError
+
+import windowpack as wp
+from rawstore import new_replica, seal, verify, write_array
+
+GOLDEN = (
+    2,
+    "a-865820fda3b323d0.safetensors",
+    "46774d4d863544e7d132d10db41950d41ebe3f3f03a02f7420e7e8b4770e6e03",
+)
+SIGNED = {"reduce": "circular", "range": [-np.pi, np.pi]}
+
+
+def write_foreign(replica: zarr.Group, rep: str, rng, t: int, *, gaps: bool) -> dict:
+    """Write one replica with plain Zarr calls and small shards; return its arrays."""
+    truth = {}
+    fast, slow = (replica.require_group(g) for g in ("fast", "slow"))
+    slow.attrs.update({"every": 4, "offset": 0})
+    shapes = {"fast/pos": (t, 5, 3), "slow/aux": (-(-t // 4), 2)}
+    for (name, shape), group in zip(shapes.items(), (fast, slow), strict=True):
+        x, leaf = rng.normal(size=shape), name.split("/")[1]
+        if gaps:
+            ok = rng.random(shape[:2]) > 0.1
+            x[~ok] = np.nan
+            group.create_array(f"{leaf}_ok", data=ok, chunks=(16, shape[1]))
+        z = group.create_array(
+            leaf,
+            shape=shape,
+            dtype="f8",
+            chunks=(8, *shape[1:]),
+            shards=(32, *shape[1:]),
+            fill_value=np.nan,
+            attributes={"reduce": "mean"},
+        )
+        z[:] = x
+        truth[rep, name] = x
+    return truth
+
+
+def write_one(path: Path, **arrays: tuple) -> None:
+    """Write replica `a` with group `g`, from pairs of data and attributes."""
+    with new_replica(path, "a", dt=1, dt_unit="ms") as replica:
+        group = replica.create_group("g")
+        for name, (data, attributes) in arrays.items():
+            write_array(group, name, data, **attributes)
+
+
+def write_raw(path: Path, seed: int, *, gaps: bool, steps: int = 240) -> dict:
+    """Write a two-replica raw store and return its arrays, NaN where missing."""
+    rng, root, truth = np.random.default_rng(seed), zarr.open_group(path, mode="w"), {}
+    for rep, extra in (("a", 0), ("b", 37)):
+        with new_replica(root, rep, dt=1, dt_unit="ms") as replica:
+            truth |= write_foreign(replica, rep, rng, steps + extra, gaps=gaps)
+            seal(replica)
+    return truth
+
+
+@pytest.fixture(params=[0, 3000, wp.BLOCK], ids=["1-step", "some", "whole"])
+def block(request, monkeypatch) -> None:
+    """Pack in blocks of one step, of a few steps, and of a whole replica."""
+    monkeypatch.setattr(wp, "BLOCK", request.param)
+
+
+@pytest.mark.usefixtures("block")
+@pytest.mark.parametrize("gaps", [False, True])
+@pytest.mark.parametrize("seed", range(12))
+def test_windows_match_direct_indexing(tmp_path: Path, seed: int, gaps: bool) -> None:
+    """Every window of every configuration equals a naive per-step lookup."""
+    truth = write_raw(tmp_path / "raw", seed, gaps=gaps)
+    rng = np.random.default_rng(1000 + seed)
+    every = int(rng.choice([1, 2, 4, 8]))
+    average = int(rng.choice([w for w in (4, 8) if w <= every] or [1]))
+    average = average if rng.random() < 0.5 else 1
+    names = ["fast/pos"] + ["slow/aux"] * (every % 4 == 0)
+    pack = wp.build_pack(
+        tmp_path / "raw", tmp_path, names, every=every, average=average
+    )
+    n, lag = int(rng.integers(1, 5)), every * int(rng.integers(1, 6))
+    stride, need = every * int(rng.integers(1, 4)), float(rng.choice([0, 0.6, 1]))
+    w = wp.Windows(pack, ["b", "a"], n, lag, stride=stride, min_present=need)
+    got = w[np.arange(len(w))]
+
+    want = []
+    for r, rep in enumerate(("b", "a")):
+        series = {}
+        for name in names:
+            x, size = truth[rep, name], every // (4 if name == "slow/aux" else 1)
+            window = max(1, average // (4 if name == "slow/aux" else 1))
+            if window > 1:
+                starts = range(0, len(x) - window + 1, size)
+                x = np.stack([x[s : s + window] for s in starts])
+                few = np.isfinite(x).mean(1) < 0.5
+                x = np.where(
+                    few, np.nan, np.nansum(x, 1) / np.isfinite(x).sum(1).clip(1)
+                )
+            else:
+                x = x[::size]
+            series[name] = x.astype("f4")
+        steps = min(map(len, series.values()))
+        for s in range(0, steps, stride // every):
+            t = [s + i * lag // every for i in range(n)]
+            if t[-1] >= steps:
+                continue
+            cells = [np.concatenate([x[i].ravel() for x in series.values()]) for i in t]
+            if all(np.isfinite(c).mean() >= need for c in cells):
+                want.append((r, s * every, {k: x[t] for k, x in series.items()}))
+
+    assert len(w) == len(want)
+    assert got.replica.tolist() == [r for r, _, _ in want]
+    assert got.start.tolist() == [s for _, s, _ in want]
+    assert (got.ok is None) == (not gaps or need == 1)
+    for name in names:
+        ref = np.stack([x[name] for _, _, x in want])
+        np.testing.assert_allclose(got.x[name], np.nan_to_num(ref), rtol=1e-6)
+        if got.ok is not None:
+            np.testing.assert_array_equal(got.ok[name], np.isfinite(ref))
+
+
+def test_files_are_valid_safetensors(tmp_path: Path) -> None:
+    """The reference library reads the hand-written files identically."""
+    write_raw(tmp_path / "raw", 0, gaps=True)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
+    ours, ref = (
+        wp.map_tensors(wp.replica_path(pack, "a")),
+        load_file(wp.replica_path(pack, "a")),
+    )
+    assert ours.keys() == ref.keys()
+    for name in ref:
+        np.testing.assert_array_equal(ours[name], ref[name])
+
+
+def test_lost_shard_is_refused(tmp_path: Path) -> None:
+    """A deleted shard stops the build, with and without a mask."""
+    for gaps in (False, True):
+        raw = tmp_path / f"raw{gaps}"
+        write_raw(raw, 0, gaps=gaps)
+        (raw / "a/fast/pos/c/1/0/0").unlink()
+        with pytest.raises(ChunkNotFoundError):
+            wp.build_pack(raw, tmp_path, ["fast/pos"])
+
+
+def test_lost_mask_is_refused(tmp_path: Path) -> None:
+    """Data with gaps cannot pass as complete when its mask is gone."""
+    write_raw(tmp_path / "raw", 0, gaps=True)
+    del zarr.open_group(tmp_path / "raw")["a/fast/pos_ok"]
+    with pytest.raises(ValueError, match="not finite"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
+
+
+def test_interrupted_build_resumes(tmp_path: Path, monkeypatch) -> None:
+    """A failed build returns no pack, keeps finished replicas and completes later."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    real, calls = wp.write_replica, []
+
+    def flaky(f, plans, *rest):
+        """Fail on the second replica of the first attempt."""
+        calls.append(plans["fast/pos"]["array"].path[0])
+        if calls == ["a", "b"]:
+            raise KeyboardInterrupt
+        return real(f, plans, *rest)
+
+    monkeypatch.setattr(wp, "write_replica", flaky)
+    with pytest.raises(KeyboardInterrupt):
+        wp.build_pack(tmp_path / "raw", tmp_path / "out", ["fast/pos"])
+    assert [p.name[:2] for p in (tmp_path / "out/files").glob("*.safetensors")] == [
+        "a-"
+    ]
+    assert not list((tmp_path / "out").rglob("*.partial"))
+    assert not list((tmp_path / "out").glob("*/pack.json"))
+    wp.build_pack(tmp_path / "raw", tmp_path / "out", ["fast/pos"])
+    assert calls == ["a", "b", "b"]
+
+
+def test_named_mask_adds_to_real_one(tmp_path: Path) -> None:
+    """A synthetic mask combines with the sensor mask; a misspelt one is refused."""
+    truth = write_raw(tmp_path / "raw", 0, gaps=True)
+    root, drop = zarr.open_group(tmp_path / "raw"), {}
+    for rep in ("a", "b"):
+        shape = truth[rep, "fast/pos"].shape[:2]
+        drop[rep] = np.random.default_rng(5).random(shape) > 0.3
+        write_array(root[f"{rep}/fast"], "pos_drop30", drop[rep])
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"], mask="drop30")
+    got = np.isfinite(wp.map_tensors(wp.replica_path(pack, "a"))["fast/pos"])
+    real = np.isfinite(truth["a", "fast/pos"])
+    np.testing.assert_array_equal(got, real & drop["a"][..., None])
+    with pytest.raises(KeyError, match="drop3 "):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"], mask="drop3")
+
+
+def test_averaging_rules(tmp_path: Path) -> None:
+    """Averaging needs a declared rule, and the circular one stays in its range."""
+    x = np.mod(9.9 + 0.004 * np.arange(100), 10.0)[:, None]
+    ring = {"reduce": "circular", "range": [0.0, 10.0]}
+    write_one(tmp_path / "raw", x=(x, {}), y=(x, ring), phi=(x * 0 - 0.1, SIGNED))
+    once = {"every": 100, "average": 100}
+    with pytest.raises(ValueError, match="cannot average"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], **once)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/y", "g/phi"], **once)
+    got = wp.map_tensors(wp.replica_path(pack, "a"))
+    assert got["g/y"][0, 0] == pytest.approx(0.098)
+    assert got["g/phi"][0, 0] == pytest.approx(-0.1)
+
+
+def test_circular_mean_never_reaches_the_upper_end(tmp_path: Path) -> None:
+    """Rounding to FP32 cannot move a mean from just below the range to its end."""
+    x = np.full((4, 1), np.nextafter(np.pi, 0))
+    write_one(tmp_path / "raw", phi=(x, SIGNED))
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/phi"], every=4, average=4)
+    got = wp.map_tensors(wp.replica_path(pack, "a"))["g/phi"][0, 0]
+    assert got == np.float32(-np.pi)
+
+
+def test_cancelling_angles_are_reported(tmp_path: Path) -> None:
+    """A block of opposite angles has no direction, and `pack.json` shows it."""
+    x = np.array([0.0, np.pi, 0.0, np.pi, 1.0, 1.0, 1.0, 1.0])[:, None]
+    write_one(tmp_path / "raw", phi=(x, SIGNED))
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/phi"], every=4, average=4)
+    entry = wp.read_spec(pack)["replicas"]["a"]
+    assert entry["shortest_resultant"]["g/phi"] < 1e-12
+
+
+def test_last_reading_needs_enough_of_its_block(tmp_path: Path) -> None:
+    """The `last` rule keeps a block's final reading only if `min_block` is met."""
+    ok = np.array([[0, 0, 0, 1], [0, 1, 0, 1], [1, 1, 1, 0], [1, 1, 1, 1]], bool)
+    x = np.where(ok, np.arange(16.0).reshape(4, 4), np.nan).reshape(16, 1)
+    raw = tmp_path / "raw"
+    write_one(raw, x=(x, {"reduce": "last"}), x_ok=(ok.reshape(16, 1), {}))
+    for need, want in ((0.5, [np.nan, 7, np.nan, 15]), (0.25, [3, 7, np.nan, 15])):
+        pack = wp.build_pack(raw, tmp_path, ["g/x"], every=4, average=4, min_block=need)
+        got = wp.map_tensors(wp.replica_path(pack, "a"))
+        np.testing.assert_array_equal(got["g/x"][:, 0], want)
+        np.testing.assert_array_equal(got["g/x.n_ok"], np.isfinite(want))
+
+
+def test_zero_min_block_keeps_any_reading(tmp_path: Path) -> None:
+    """Only `min_block=0` keeps a long block with a single reading."""
+    ok, raw = np.arange(200) == 199, tmp_path / "raw"
+    x = np.where(ok, 7.0, np.nan)[:, None]
+    write_one(raw, x=(x, {"reduce": "last"}), x_ok=(ok, {}))
+    for need, want in ((0.01, np.nan), (0, 7)):
+        pack = wp.build_pack(
+            raw, tmp_path, ["g/x"], every=200, average=200, min_block=need
+        )
+        got = wp.map_tensors(wp.replica_path(pack, "a"))["g/x"]
+        np.testing.assert_array_equal(got, [[want]])
+
+
+def test_impossible_requests_are_refused(tmp_path: Path) -> None:
+    """Clocks without readings and lags between pack steps raise."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    with pytest.raises(ValueError, match="no readings"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos", "slow/aux"], every=2)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"], every=4)
+    with pytest.raises(ValueError, match="multiples of 4"):
+        wp.Windows(pack, ["a"], 2, 6)
+
+
+@pytest.mark.usefixtures("block")
+@pytest.mark.parametrize("gaps", [False, True])
+@pytest.mark.parametrize(
+    ("every", "average", "offset"), [(10, 3, 7), (10, 1, 7), (7, 7, 2), (8, 4, 4)]
+)
+def test_short_averages_and_offsets(
+    tmp_path: Path, every: int, average: int, offset: int, gaps: bool
+) -> None:
+    """Each pack step averages the right readings, and `start` says where they begin."""
+    x = write_raw(tmp_path / "raw", 2, gaps=gaps)["b", "fast/pos"]
+    clock = {"every": every, "average": average, "offset": offset}
+    names = ["fast/pos"] + ["slow/aux"] * (every == 8)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, names, **clock)
+    windows = wp.Windows(pack, ["a", "b"], 2, 3 * every, min_present=0)
+    batch = windows[np.arange(len(windows))]
+    seen = set()
+    for i in np.flatnonzero(batch.replica == 1):
+        seen.add(start := int(batch.start[i]))
+        for j in (0, 1):
+            t = start + j * 3 * every
+            parts = x[t : t + average]
+            assert len(parts) == average and (t - offset) % every == 0
+            ok = np.isfinite(parts)
+            enough = ok.sum(0) >= max(1, np.ceil(average / 2))
+            want = np.where(ok, parts, 0).sum(0) / ok.sum(0).clip(1)
+            want = np.where(enough, want, 0).astype("f4")
+            np.testing.assert_allclose(batch.x["fast/pos"][i, j], want, rtol=1e-6)
+    last = len(x) - average - 3 * every
+    assert seen == set(range(offset, last + 1, every))
+
+
+def test_averages_must_suit_every_clock(tmp_path: Path) -> None:
+    """An average cannot be shorter than the step of a slower variable, or too long."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    names = ["fast/pos", "slow/aux"]
+    with pytest.raises(ValueError, match="cannot average 6 of every 4 steps"):
+        wp.build_pack(tmp_path / "raw", tmp_path, names, every=8, average=6)
+    for average in (0, 9):
+        with pytest.raises(ValueError, match="between 1 and every=8"):
+            wp.build_pack(tmp_path / "raw", tmp_path, names, every=8, average=average)
+
+
+def test_pickle_leaves_data_behind(tmp_path: Path) -> None:
+    """Workers receive paths, not arrays, and read the same windows."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    w = wp.Windows(wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"]), "ab", 3, 7)
+    data = pickle.dumps(w)
+    assert len(data) < 2000
+    index = np.arange(len(w))
+    np.testing.assert_array_equal(
+        pickle.loads(data)[index].x["fast/pos"], w[index].x["fast/pos"]
+    )
+
+
+def test_growing_raw_repacks_only_what_is_new(tmp_path: Path) -> None:
+    """New replicas and unused masks leave existing files alone; copies do too."""
+    raw, out = tmp_path / "raw", tmp_path / "out"
+    write_raw(raw, 0, gaps=False)
+
+    def files() -> dict[str, int]:
+        """Return the pack files and when each was written."""
+        return {p.name: p.stat().st_mtime_ns for p in out.glob("files/*.safetensors")}
+
+    old = wp.build_pack(raw, out, ["fast/pos"])
+    before = files()
+    root = zarr.open_group(raw)
+    write_array(root["a/fast"], "pos_drop30", np.ones((240, 5), bool))
+    assert wp.build_pack(raw, out, ["fast/pos"]) == old
+    shutil.copytree(raw, tmp_path / "copy", copy_function=shutil.copyfile)
+    assert wp.build_pack(tmp_path / "copy", out, ["fast/pos"]) == old
+    assert files() == before
+    with new_replica(root, "c", dt=1, dt_unit="ms") as replica:
+        write_array(replica.create_group("fast"), "pos", np.ones((50, 5, 3)))
+    new = wp.build_pack(raw, out, ["fast/pos"])
+    assert new != old and before.items() < files().items() and len(files()) == 3
+    assert wp.build_pack(raw, out, ["fast/pos"], replicas=["b", "a"]) == old
+
+
+def test_edit_after_sealing_is_refused(tmp_path: Path) -> None:
+    """Raw is written once: a later edit stops the next build that reads it."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    zarr.open_group(tmp_path / "raw")["a/fast/pos"][0, 0, 0] = 9.0
+    with pytest.raises(ValueError, match="differ from what was sealed"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
+
+
+def test_unsealed_and_unfinished_data_are_refused(tmp_path: Path) -> None:
+    """Data that no writer finished cannot be packed."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    root = zarr.open_group(tmp_path / "raw")
+    root["a/fast"].create_array("vel", data=np.ones((240, 5)))
+    with pytest.raises(ValueError, match="a/fast/vel is not sealed"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["fast/vel"], replicas=["a"])
+    root.create_group("half", attributes={"dt": 1.0, "dt_unit": "ms"})
+    with pytest.raises(ValueError, match=r"unfinished .*half"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
+
+
+def build_and_sum(raw: Path, out: Path, start, results) -> None:
+    """Build a pack when told to, and report the digest of what it holds."""
+    start.wait()
+    pack = wp.build_pack(raw, out, ["g/x"])
+    results.put((pack.name, wp.verify_pack(pack)))
+
+
+@pytest.mark.parametrize("kill", [False, True])
+def test_concurrent_builds_do_not_interfere(tmp_path: Path, kill: bool) -> None:
+    """Four simultaneous builds agree, also when one is killed on the way."""
+    raw, out = tmp_path / "raw", tmp_path / "out"
+    x = np.random.default_rng(0).normal(size=(40_000, 100, 3)).astype("f4")
+    for replica in ("a", "b"):
+        with new_replica(raw, replica, dt=1, dt_unit="ms") as root:
+            write_array(root.create_group("g"), "x", x)
+    context = multiprocessing.get_context("spawn")
+    start, results = context.Event(), context.Queue()
+    jobs = [
+        context.Process(target=build_and_sum, args=(raw, out, start, results))
+        for _ in range(4)
+    ]
+    for job in jobs:
+        job.start()
+    start.set()
+    if kill:
+        while not list(out.glob("files/*.partial")):
+            time.sleep(0.001)
+        jobs[0].kill()
+    found = [results.get(timeout=120) for _ in jobs[kill:]]
+    for job in jobs:
+        job.join()
+    assert len({name for name, _ in found}) == 1 and not any(bad for _, bad in found)
+    for replica in ("a", "b"):
+        path = wp.replica_path(out / found[0][0], replica)
+        np.testing.assert_array_equal(wp.map_tensors(path)["g/x"], x)
+
+
+def test_prefetch_changes_nothing_but_speed(tmp_path: Path) -> None:
+    """Requesting rows first returns the same batches, up to the last step."""
+    write_raw(tmp_path / "raw", 0, gaps=True)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos", "slow/aux"], every=4)
+    one, two = (
+        wp.Windows(pack, ["a", "b"], 3, 8, min_present=0, prefetch=p) for p in (0, 1)
+    )
+    index = np.arange(len(one))
+    for name in ("fast/pos", "slow/aux"):
+        np.testing.assert_array_equal(one[index].x[name], two[index].x[name])
+
+
+def test_first_finished_file_wins(tmp_path: Path, monkeypatch) -> None:
+    """A build that differs in rounding, then dies, cannot replace a finished file."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    real, calls = wp.file_digest, []
+
+    def interrupted(path: Path) -> str:
+        """Between a file and its description, run another build up to that point."""
+        digest = real(path)
+        calls.append(path)
+        if len(calls) == 1:
+            with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+                patch.setattr(wp, "BLOCK", 0)
+                wp.build_pack(tmp_path / "raw", tmp_path / "out", ["fast/pos"])
+        elif len(calls) == 2:
+            raise KeyboardInterrupt
+        return digest
+
+    monkeypatch.setattr(wp, "file_digest", interrupted)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path / "out", ["fast/pos"])
+    assert calls[0] == calls[1]
+    assert wp.verify_pack(pack) == []
+
+
+def test_damaged_pack_is_found(tmp_path: Path) -> None:
+    """One flipped bit in a pack shows in its recorded SHA-256."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
+    assert wp.verify_pack(pack) == []
+    path = wp.replica_path(pack, "b")
+    data = bytearray(path.read_bytes())
+    data[-5] ^= 4
+    path.write_bytes(data)
+    assert wp.verify_pack(pack) == ["b"]
+
+
+def test_lossy_casts_are_refused(tmp_path: Path) -> None:
+    """Integers that FP32 would merge and values it would overflow stop the build."""
+    count = np.arange(2**24 - 2, 2**24 + 2)[:, None]
+    write_one(tmp_path / "raw", n=(count, {}), x=(np.full((4, 1), 1e39), {}))
+    for name, error in (("g/n", "would be rounded"), ("g/x", "overflow")):
+        with pytest.raises(ValueError, match=error):
+            wp.build_pack(tmp_path / "raw", tmp_path, [name])
+        pack = wp.build_pack(tmp_path / "raw", tmp_path, [name], dtype="<f8")
+        got = wp.map_tensors(wp.replica_path(pack, "a"))[name]
+        np.testing.assert_array_equal(got, count if name == "g/n" else 1e39)
+
+
+def test_time_steps_must_agree(tmp_path: Path) -> None:
+    """Replicas with another step or unit share a store but not a `Windows`."""
+    for name, dt, unit in (("a", 100, "ms"), ("b", 100, "ps"), ("c", 50, "ms")):
+        with new_replica(tmp_path / "raw", name, dt=dt, dt_unit=unit) as replica:
+            write_array(replica.create_group("g"), "x", np.ones((9, 1)))
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"])
+    windows = wp.Windows(pack, ["a"], 2, 1)
+    assert (windows.dt, windows.dt_unit) == (100, "ms")
+    for other in ("b", "c"):
+        with pytest.raises(ValueError, match="has a step of"):
+            wp.Windows(pack, ["a", other], 2, 1)
+
+
+@pytest.mark.usefixtures("block")
+@pytest.mark.parametrize("gaps", [False, True])
+def test_statistics_match_the_data(tmp_path: Path, gaps: bool) -> None:
+    """Merged moments equal a direct computation over the chosen replicas."""
+    truth = write_raw(tmp_path / "raw", 3, gaps=gaps)
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
+    for chosen in (["a"], ["b", "a"]):
+        x = np.concatenate([truth[r, "fast/pos"] for r in chosen])
+        x = x.astype("f4").astype("f8")  # nanstd subtracts the mean in x's own dtype
+        mean, std = wp.statistics(pack, chosen)["fast/pos"]
+        np.testing.assert_allclose(mean, np.nanmean(x, 0), rtol=1e-12)
+        np.testing.assert_allclose(std, np.nanstd(x, 0), rtol=1e-12)
+
+
+def test_padding_counts_as_missing(tmp_path: Path) -> None:
+    """Replicas of different shapes share batches only when padding is asked for."""
+    rng, x = np.random.default_rng(0), {}
+    for name, atoms in (("a", 3), ("b", 5)):
+        x[name] = rng.normal(size=(20, atoms, 3)).astype("f4")
+        with new_replica(tmp_path / "raw", name, dt=1, dt_unit="ps") as replica:
+            write_array(replica.create_group("g"), "x", x[name])
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"])
+    with pytest.raises(ValueError, match="differ in shape"):
+        wp.Windows(pack, ["a", "b"], 2, 1)
+    windows = wp.Windows(pack, ["a", "b"], 2, 1, pad=True)
+    batch = windows[[0, 19]]
+    np.testing.assert_array_equal(batch.x["g/x"][0, :, :3], x["a"][:2])
+    np.testing.assert_array_equal(batch.x["g/x"][1], x["b"][:2])
+    assert not batch.ok["g/x"][0, :, 3:].any() and not batch.x["g/x"][0, :, 3:].any()
+    assert batch.ok["g/x"][0, :, :3].all() and batch.ok["g/x"][1].all()
+
+
+@pytest.mark.parametrize("gaps", [False, True])
+def test_pack_to_raw_and_back(tmp_path: Path, gaps: bool) -> None:
+    """Unpacking and packing again gives the same values, gaps and clock."""
+    write_raw(tmp_path / "raw", 1, gaps=gaps)
+    first = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"], every=4, offset=1)
+    wp.pack_to_raw(first, tmp_path / "back")
+    again = wp.build_pack(tmp_path / "back", tmp_path, ["fast/pos"], every=4, offset=1)
+    assert verify(zarr.open_group(tmp_path / "back", mode="r")) == {}
+    for replica in ("a", "b"):
+        one, two = (wp.map_tensors(wp.replica_path(p, replica)) for p in (first, again))
+        assert one.keys() == two.keys()
+        for name in one:
+            np.testing.assert_array_equal(one[name], two[name])
+
+
+def test_files_change_only_with_the_format(tmp_path: Path) -> None:
+    """Fixed inputs give fixed bytes: if this fails, raise PACK_FORMAT and update it.
+
+    Eighths averaged over 2 or 4 readings are exact, so the bytes hold on any machine.
+    """
+    x, ok = np.arange(48.0).reshape(16, 3) / 8, np.arange(16) % 8 < 6
+    gappy = np.where(ok[:, None], x, np.nan)
+    write_one(tmp_path / "raw", x=(gappy, {"reduce": "mean"}), x_ok=(ok, {}))
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=4, average=4)
+    entry = wp.read_spec(pack)["replicas"]["a"]
+    assert (wp.PACK_FORMAT, entry["file"], entry["sha256"]) == GOLDEN
+
+
+def test_many_replicas_need_few_open_files(tmp_path: Path) -> None:
+    """A thousand short episodes must open under the usual limit on open files."""
+    with new_replica(tmp_path / "one", "a", dt=1, dt_unit="ms") as replica:
+        write_array(replica.create_group("g"), "x", np.arange(9.0))
+    for i in range(200):
+        shutil.copytree(tmp_path / "one/a", tmp_path / f"raw/{i:03d}")
+    zarr.open_group(tmp_path / "raw", mode="a")
+    pack = wp.build_pack(tmp_path / "raw", tmp_path / "packs", ["g/x"])
+    old = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (64, old[1]))
+    try:
+        names = sorted(p.name for p in (tmp_path / "raw").iterdir() if p.is_dir())
+        data = wp.Windows(pack, names, n=2, lag=1, prefetch=True)
+        assert data[np.arange(len(data))].x["g/x"].sum() == 200 * 64
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, old)
+
+
+def test_only_series_are_packed(tmp_path: Path) -> None:
+    """An array whose first axis is not time cannot be cut into windows."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ms") as replica:
+        group = replica.create_group("g")
+        write_array(group, "x", np.ones((9, 4)))
+        write_array(group, "height", np.ones(4), dimensions=["height"])
+    with pytest.raises(ValueError, match="g/height is not a time series"):
+        wp.build_pack(tmp_path / "raw", tmp_path / "packs", ["g/x", "g/height"])

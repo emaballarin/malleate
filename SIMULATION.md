@@ -1,0 +1,227 @@
+# Simulation data: GROMACS, PLUMED and the rest
+
+29/12/2026. How the files of an atomistic simulation enter and leave the array-data formats of `README.md`. The rules were checked against the source of GROMACS and PLUMED, and against the programs themselves (GROMACS 2026.3, PLUMED 2.10.3, mlcolvar 1.3.1).
+
+**In one line:** the files that defined a run are kept byte for byte, its outputs become arrays on one clock, and data leaves as a PLUMED COLVAR file (variables) or an `.xtc` file (atoms).
+
+## 1. What each file is for
+
+| File | Role | What happens to it |
+|---|---|---|
+| `.mdp`, `mdout.mdp` | Configuration | Kept as is. Read into `Mdp`, and JSON |
+| `plumed*.dat` | Configuration | Kept as is. Read into `Plumed`, and JSON |
+| `.tpr` | Everything GROMACS ran: topology, parameters, start | Kept as is. Atoms and bonds read for the trajectory |
+| `COLVAR*` | Data: variables over time | To raw and back, `colvar.py` |
+| `.xtc`, `.trr` | Data: atoms over time | To raw, and back as `.xtc`, `trajectory.py` |
+| `.gro`, `.pdb` | One structure | No use as input. Keep it if the run needs it. A `.gro` is written beside an exported `.xtc` |
+| `.top`, `.itp` | Topology as text | The same: the `.tpr` holds the compiled result |
+| `.rtp`, `.hdb`, `.tdb`, `.r2b`, `.arn`, `.atp`, `.vsd`, `watermodels.dat` | Databases of `gmx pdb2gmx` | Ignored |
+
+"Kept as is" means a sealed array of bytes inside the replica: `write_file(group, path)`, and `read_file(array)` to get the file back. It works for any small file, so nothing needs a parser just to be preserved.
+
+**Keep both the `.tpr` and `mdout.mdp`.** A run whose input leaves the random seeds open draws them, and each is recorded in one place only: the thermostat's in the `.tpr`, that of the initial velocities in `mdout.mdp`.
+
+## 2. One run, one replica
+
+All outputs of a run go into one replica, on one clock. Positions and collective variables then meet in the same windows.
+
+```python
+import math
+from pathlib import Path
+
+from colvar import colvar_to_raw
+from configs import Mdp, Plumed
+from rawstore import new_replica, write_file
+from trajectory import trajectory_to_raw
+
+run = Path("reference")
+mdp = Mdp.parse((run / "md.mdp").read_text())
+plumed = Plumed.parse((run / "plumed.dat").read_text())
+step = mdp.number("dt")  # ps
+every = math.gcd(int(mdp["nstxout-compressed"]), plumed.strides()["COLVAR"])
+
+with new_replica("raw.zarr", "water1", dt=every * step, dt_unit="ps") as replica:
+    inputs = replica.create_group("inputs")
+    for name in ("md.mdp", "mdout.mdp", "plumed.dat", "md.tpr"):
+        write_file(inputs, run / name)
+    trajectory_to_raw(
+        run / "md.tpr", run / "md.xtc", replica, selection="all", timestep=step
+    )
+    colvar_to_raw(run / "COLVAR", replica, attributes={"d1": {"units": "nm"}})
+```
+
+```
+water1/                    dt 0.02, dt_unit ps
+  inputs/                  md.mdp  mdout.mdp  plumed.dat  md.tpr   (bytes)
+  particles/               every 5: positions, box
+  colvar/                  every 1: d1, d2.x, phi, c, r.bias
+  topology/                bonds, masses, charges, resids
+```
+
+- **The base step** is the longest one that all outputs share. The configurations give it, as above. Each importer places its file on that clock and refuses a file that does not fit, so a wrong `dt` cannot pass.
+- **A run that does not start at time 0** needs `t0=`, the time of step 0.
+- **Straight to safetensors** means a raw store in memory: pass `zarr.open_group(zarr.storage.MemoryStore(), mode="a")` in place of the path, then `build_pack`. There is no second route, because the checks live in the first.
+- **Splits** stay lists of replicas (`Splits`, section 2 of `README.md`). Runs that continue one another belong to the same list.
+- **Biased runs** do not sample the unbiased dynamics. Import the bias columns, such as `r.bias`, and do not mix biased and unbiased runs by accident.
+
+**The alignment is physical, not assumed.** In the reference run, a distance computed from the stored positions agrees with the one that PLUMED printed at the same step within 0.0011 nm for the `.xtc`, which is its rounding, and in all six printed decimals for the `.trr`. One frame off, they differ by up to 0.156 and 0.198 nm.
+
+## 3. Configurations
+
+**The kept file is the truth.** It goes back to the simulator unchanged. The dataclasses are a view of it, for three uses: querying, comparing, and editing.
+
+```python
+from configs import from_json, to_json
+
+text = to_json(plumed)  # bytes, indented JSON
+assert from_json(text) == plumed  # strict: unknown, missing or mistyped fields raise
+Path("plumed2.dat").write_text(plumed.render())  # for an edited copy
+```
+
+| Class | Fields | JSON |
+|---|---|---|
+| `Mdp` | `options: dict[str, str]` | `{"options": {"dt": "0.002", ...}, "kind": "mdp"}` |
+| `Plumed` | `actions: tuple[Action, ...]` | `{"actions": [...], "kind": "plumed"}` |
+| `Action` | `name`, `label`, `options: dict[str, str]`, `flags` | `{"name": "TORSION", "label": "phi", "options": {"ATOMS": "1,4,7,10"}, "flags": []}` |
+| `Splits` | `train`, `eval`, `test` | `{"train": [...], "eval": [...], "test": [...], "kind": "splits"}` |
+
+- **Frozen standard dataclasses**, converted by `msgspec`, which Zarr already installs.
+- **Values stay text.** Their types are known only to the program that reads them. `Mdp.number` converts on request.
+- **Two guarantees**, both tested: `parse(render(x)) == x`, and the simulator sees no difference. `grompp` resolves the same parameters from the original file and from the one that went through JSON, and PLUMED writes the same output, byte for byte.
+- **A new format** needs a frozen dataclass with a `kind`, `parse` and `render`, and one entry in `KINDS`.
+
+### MDP
+
+[Options](https://manual.gromacs.org/current/user-guide/mdp-options.html); parser in [`readinp.cpp`](https://github.com/gromacs/gromacs/blob/v2026.3/src/gromacs/fileio/readinp.cpp).
+
+- `key = value`, with comments after `;`. Everything after the first `=` is the value.
+- Keys ignore case, `-` and `_`: `Tcoupl`, `t-coupl` and `tcoupl` are one option. JSON keeps the lower-case spelling with `-`.
+- **A key given twice is an error**, in any spelling. The last one does not win.
+- An empty value means the default, and is left out. So are options that the file never mentions: for the full set, read `mdout.mdp`.
+- If only the `.tpr` survives: `gmx dump -s run.tpr -om run.mdp`, then parse the lines that contain `=`.
+
+### PLUMED input
+
+[Syntax](https://www.plumed.org/doc-v2.10/user-doc/html/_syntax.html); parser in [`Tools.cpp`](https://github.com/plumed/plumed2/blob/v2.10.3/src/tools/Tools.cpp).
+
+- One action per line: `label: ACTION KEY=value FLAG`, or `LABEL=` as a keyword. Names and keywords ignore case. `#` starts a comment, and nothing after `ENDPLUMED` is read.
+- `ACTION ...` opens a block that ends at a line starting with `...`.
+- Braces protect blanks, `SWITCH={RATIONAL R_0=0.35}`, and may span lines only inside such a block.
+- The parser knows the form of the language, not the keywords of any action. It therefore reads custom actions such as `PYTORCH_MODEL_BIAS` too.
+- `INCLUDE` is kept as an action and not followed. Keep the included files as well, and the models or reference structures that keywords point to.
+
+## 4. Data
+
+### COLVAR
+
+The definition is PLUMED's own reader, [`IFile.cpp`](https://github.com/plumed/plumed2/blob/v2.10.3/src/tools/IFile.cpp).
+
+| In the file | In raw |
+|---|---|
+| `#! FIELDS time a b` | One variable per column, FP64, shape `(time,)`, in the group `colvar` |
+| `time`, in ps | `every` and `offset` of the group; not stored. If the input has `UNITS TIME=...`, pass `time_unit` |
+| `#! SET min_phi -pi`, `max_phi pi` | `range=[-π, π]` and `reduce="circular"` |
+| Units | Not in the file. Pass them in `attributes` |
+
+- **Many columns, one array:** `variables={"descriptors": ["d1", "d2"]}` gives shape `(time, 2)`, with the names in `fields`. Periodic and other columns cannot share one.
+- **Restarts.** A restarted run repeats the header, and the rows since its checkpoint: one duplicated row even after a clean stop. The later rows are kept. A repeat without a new header is refused.
+- **A last line without a newline** is dropped with a warning, as PLUMED does. A killed run leaves half a number there, which would read as a whole one.
+- **Refused:** missing or irregular times, rows with too few or too many columns, a header that changes. Files of the same grammar without a regular clock, such as OPES kernels, therefore do not pass.
+- **Averaging:** other columns get no `reduce`. Declare it where a mean makes sense.
+
+### Trajectories
+
+`trajectory_to_raw` reads `.xtc` and `.trr` with [MDAnalysis](https://docs.mdanalysis.org/), and atoms and bonds from the `.tpr`. It writes `particles/positions` and `particles/box` in nm. `velocities` (nm/ps) and `forces` (kJ/(mol nm)) follow if every frame has them.
+
+- **Laboratory frame.** Nothing is centred or rotated.
+- **Whole and continuous.** In the first frame, each molecule is made whole along its bonds. After that, each atom takes the periodic image nearest to its place in the frame before, so a molecule that crosses the box moves on in one piece. Every bond is checked in every frame.
+- **Only whole box vectors are added.** Values that need none keep their bits, and with the stored box the file's own positions can be recovered. MDAnalysis's `NoJump` finds the same images, but changes the last digits of 32.5% of the values in the reference run, against none here. That also compresses worse: 5.66 against 5.18 bytes per atom per frame.
+- **Limit:** an atom that really moves by more than half a box between two frames cannot be followed. The attribute `furthest_move` records the largest move, in box lengths. Near 0.5, distrust it.
+- **Constant pressure:** an atom $k$ boxes away from the first one inherits $k$ times the fluctuation of the box length. This [distorts diffusion in long runs](https://doi.org/10.1021/acs.jctc.3c00308), and not internal coordinates. Raw keeps the reversible form; another scheme can be computed from it and the box.
+- **Chains** keep the arrangement of the first frame, which may put them in different images.
+- **No box,** as for a molecule in vacuum: positions are taken as they are, and `box` is absent.
+- **Exact times.** These files store times in FP32, which is too coarse for a fine clock after a while. Pass `timestep`, the MD step, to compute them from the step numbers, checked against the file.
+
+Size on disk, in bytes per atom per frame, from an adenylate kinase run (47,681 atoms, 93% water):
+
+| | Whole system | Protein only |
+|---|---|---|
+| Uncompressed FP32 | 12.00 | 12.00 |
+| Zarr, default codec | 9.08 (2.62× XTC) | 8.49 (2.21×) |
+| Zarr, byte shuffle and Zstd | 8.61 (2.49×) | 8.59 (2.24×) |
+| **Zarr, FP32 and `PCodec`** | **4.28 (1.24×)** | **3.62 (0.95×)** |
+| XTC | 3.46 | 3.83 |
+
+These are positions as the `.xtc` holds them. Making them continuous costs space where many atoms cross: in the reference run, all water, 5.18 against 4.11 bytes.
+
+- **Rounding is harmless.** The `.xtc` error is 0.000289 nm RMS, exactly 0.001/√12. FP64 adds nothing.
+- **Water is often stripped** from the `.xtc` but not from the `.tpr`. Matching them needs a reduced topology (`gmx convert-tpr`).
+- **Velocities cannot be recovered by differencing.** Frames are typically 1 to 100 ps apart, while the fastest bonds vibrate in about 10 fs.
+- **Short lags are biased.** Positions of the protein alone are a projection of the full state, so they carry memory. It fades as the lag grows.
+
+## 5. The way out
+
+Two formats hand data, or a model's output, to simulation people. They divide the work:
+
+| | Holds | Loses | For |
+|---|---|---|---|
+| **COLVAR** | Any variable over time, as named columns, with periodic ranges | Units and other attributes. Numbers read back exactly | Collective variables, descriptors, predictions of them |
+| **`.xtc`**, with a `.gro` | Positions, box | Digits beyond 0.001 nm, and every other variable | Atoms: viewers, analysis, PLUMED |
+
+- **COLVAR first,** for three reasons. These people already load it: the surveyed archive holds 16 such files. It fits: its periodic domain is our `range`. And its grammar is three rules, checked against PLUMED itself.
+- **`.xtc` for atoms,** although it was not among the surveyed files. COLVAR is text and suits up to some hundreds of columns. Every tool of the field reads `.xtc`.
+- **Not `.gro` or `.pdb` with many frames:** the same rounding or the loss of time, as text. **Not `.tpr`:** it describes a run, and only GROMACS writes it.
+
+Both exports check the seals while writing, refuse to overwrite, and leave no file if they fail. From a pack, go through `pack_to_raw(pack, store)`, into a store in memory or on disk.
+
+### COLVAR
+
+```python
+from colvar import raw_to_colvar
+
+raw_to_colvar(replica, "OUT", ["colvar/d1", "colvar/phi"])
+```
+
+- **Variables must share a clock.** Otherwise build a pack on a common one.
+- **Columns** are named after `fields`, or `positions.0.2` for atom 0, component 2.
+- **Numbers** are the shortest text that reads back to the same bits. Times are in ps, whatever the replica's unit.
+- **Gaps become `NAN`,** in capitals: PLUMED cannot read the `nan` that it writes itself. A value that is not finite and not masked is refused.
+- **The cost is size:** text takes 2.6 times the space of FP32.
+
+### `.xtc`
+
+```python
+from trajectory import raw_to_xtc
+
+raw_to_xtc(replica, "out.xtc", timestep=step)  # writes out.gro and out.xtc
+```
+
+- **The `.gro` file** holds the first frame and names the atoms, which an `.xtc` cannot. Viewers need the pair, above all when only a selection was imported. It is left out if the replica's topology does not describe these atoms.
+- **Any positions in nm** can be written: `positions="model/positions"` for a prediction. A `box` beside them is used; without one, the file has none.
+- **Rounding** is at most 0.0005 nm per component, growing to 0.001 nm at 8192 nm from the origin, and happens once. Importing the result and writing it again gives the same bytes.
+- **Molecules stay whole and continuous,** so they may leave the box. `gmx trjconv -pbc mol` puts them back for viewing.
+- **Frames carry their time** in ps, as FP32, and a step number: of the MD run if `timestep` is given, else of the replica.
+- **Refused:** gaps, values that are not finite, units other than nm, and anything beyond 8192 nm. FP32 is too coarse there, and at 2 million nm the library wrote garbage without an error.
+- **Left out:** velocities, forces and every other variable.
+
+The referees agree. `gmx check` and `gmx dump` read the steps, times and positions that were written. `grompp` prepares a run from the `.gro`, with every atom name matching. PLUMED computes the same variables from the returned trajectory as from the original.
+
+### Speed
+
+**COLVAR reading uses NumPy, writing uses Polars**, because that is what the timings say (MiB/s, one thread, 400,000 rows × 20 columns):
+
+| | NumPy | pandas | Polars | This module |
+|---|---|---|---|---|
+| Read, PLUMED's default layout | 209 | 217 | 469 | 133 |
+| Read, padded columns | 251 | 221 | needs cleaning first | 169 |
+| Write FP64, exact | 22 | | | 148 |
+
+This module spends the rest of its reading time on finding restarts. Polars is the fastest reader, but only for one layout. Cleaning the text for it cost more than NumPy's whole read, and a short row became nulls instead of an error. For files of many GiB in the default layout it would be worth a second path.
+
+Trajectories of 663 atoms, one process: 2196 frames per second in, 14293 out (`checks/results/jumps.txt`).
+
+## 6. Left alone
+
+- **`.edr`** (energies): not in the surveyed files. PLUMED can print an energy into COLVAR.
+- **`.top`, `.itp`, structures:** no parser. A program that needs them reads the kept file. If a force field must be loaded in Python, the survey found OpenMM correct and ParmEd wrong by 80 kJ/mol on this one.
+- **HILLS, KERNELS, STATE** and other PLUMED files with the same grammar: `read_colvar` reads those with a `time` column, but only regular ones become variables.

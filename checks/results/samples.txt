@@ -1,0 +1,6 @@
+4096 x (3, 32, 32) FP32; payload 3.00 MiB
+  Zarr, 512-sample chunks                       8 files  31.1 MiB,   8 reads  31.09 MiB
+  Zarr, 1-sample chunks                      4096 files  24.6 MiB, 256 reads   1.53 MiB
+  Zarr, 1-sample chunks, 1024-sample shards     4 files  24.6 MiB,   8 reads  23.85 MiB
+  Zarr, same, 4 KiB merge gap                   4 files  24.6 MiB, 240 reads   1.60 MiB
+  Lance                                                 48.0 MiB, 237 reads   3.00 MiB

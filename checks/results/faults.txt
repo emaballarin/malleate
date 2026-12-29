@@ -1,0 +1,95 @@
+90 faults, each in a fresh copy
+  caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
+  caught  review 1: finished file replaced: test_first_finished_file_wins
+  caught  first block not written: test_pack_without_a_store_on_disk_and_back_to_text
+  caught  review 4: seal not compared: test_bad_exports_leave_no_file
+  caught  review 4: missing chunk read as fill: test_round_trip_and_damage[f2]
+  caught  review 5: digest ignores contents: test_damaged_pack_is_found
+  caught  review 6: dt unchecked: test_replica_is_all_or_nothing
+  caught  review 7: units ignored: test_time_steps_must_agree
+  caught  review 8: upper end reachable: test_circular_mean_never_reaches_the_upper_end
+  caught  review 8: range ignored: test_averaging_rules
+  caught  review 9: overflow passes: test_lossy_casts_are_refused
+  caught  review 9: integers rounded: test_lossy_casts_are_refused
+  caught  moments: merge term dropped: test_statistics_match_the_data[1-step-False]
+  caught  moments: count not merged: test_statistics_match_the_data[1-step-False]
+  caught  averaging across a slower clock: test_averages_must_suit_every_clock
+  caught  unfinished replica packed: test_unsealed_and_unfinished_data_are_refused
+  caught  key misses the averaging window: test_files_change_only_with_the_format
+  caught  key misses the masks: test_files_change_only_with_the_format
+  caught  key misses the format: test_files_change_only_with_the_format
+  caught  padding leaks NaN: test_padding_counts_as_missing
+  caught  start ignores the offset: test_short_averages_and_offsets[1-step-10-3-7-False]
+  caught  averages taken from the wrong steps: test_short_averages_and_offsets[some-10-3-7-False]
+  caught  seal covers part of the data: test_there_and_back
+  caught  failed replica left behind: test_what_has_no_clock_or_meaning_is_refused[data0-time 2 is 0 s after the last one]
+  caught  clock: irregular times pass: test_bad_files_are_refused[text1-time 3 is 1 ps after]
+  caught  clock: repeated times pass: test_what_has_no_clock_or_meaning_is_refused[data0-time 2 is 0 s after the last one]
+  caught  clock: coarse times pass: test_times_are_only_as_good_as_their_dtype[days since 1970-01-01]
+  caught  clock: offset lost: test_times_find_their_steps
+  caught  clock: offset of a recorder lost: test_time_is_checked_as_a_simulator_counts_it
+  caught  trajectory: jumps stay: test_positions_are_whole_and_unchanged
+  caught  trajectory: images do not add up: test_positions_are_whole_and_unchanged
+  caught  trajectory: read in Angstrom: test_positions_are_whole_and_unchanged
+  caught  trajectory: mixed frames pass: test_frames_with_other_contents_are_refused
+  caught  trajectory: step counter wraps: test_step_numbers_give_exact_times
+  caught  COLVAR: restart keeps both rows: test_restart_keeps_the_later_rows
+  caught  COLVAR: cut line read as whole: test_unfinished_last_line_is_dropped
+  caught  COLVAR: periodic domain lost: test_reference_file
+  caught  COLVAR: gap that PLUMED cannot read: test_any_variable_can_be_written
+  caught  COLVAR: start time lost: test_any_variable_can_be_written
+  caught  COLVAR: unmarked gap written: test_bad_exports_leave_no_file
+  caught  MDP: spellings hide a duplicate: test_json_is_strict
+  caught  MDP: value breaks its line: test_mdp_cannot_hold_what_text_cannot[options0]
+  caught  JSON: unknown field dropped: test_json_is_strict
+  caught  PLUMED: braces lost: test_json_and_text_round_trips[plumed]
+  caught  PLUMED: duplicate keyword passes: test_bad_plumed_is_refused[a: B C=1 c=2-given twice]
+  caught  splits: overlap passes: test_splits_do_not_overlap
+  caught  clock: tolerance grows with the date: test_absolute_times_are_checked_as_closely
+  caught  clock: t0 ignored: test_a_real_buoy[False]
+  caught  XTC: coarser rounding: test_xtc_there_and_back[md.xtc]
+  caught  XTC: step counter overflows: test_times_and_step_numbers_of_an_xtc
+  caught  XTC: start time lost: test_times_and_step_numbers_of_an_xtc
+  caught  XTC: gaps written as positions: test_bad_xtc_exports_leave_nothing
+  caught  XTC: NaN written as positions: test_bad_xtc_exports_leave_nothing
+  caught  XTC: NaN written as a box: test_bad_xtc_exports_leave_nothing
+  caught  XTC: far positions garbled: test_bad_xtc_exports_leave_nothing
+  caught  GRO: columns overflow: test_bad_xtc_exports_leave_nothing
+  caught  GRO: box transposed: test_xtc_of_a_selection_in_a_skewed_box
+  caught  trajectory: no box, no import: test_runs_without_a_box
+  caught  trajectory: molecules stay split: test_positions_are_whole_and_unchanged
+  caught  series: absent rows read as zeros: test_a_real_buoy[False]
+  caught  series: diverged run passes: test_what_has_no_clock_or_meaning_is_refused[data12-1 readings are not finite, first at step 1]
+  caught  groups: axes disagree: test_axes_of_a_group_must_agree
+  caught  clock: a hole taken for the step: test_what_has_no_clock_or_meaning_is_refused[data2-4 rows for 91 steps of 3600 s]
+  caught  clock: one wild stamp accepted: test_what_has_no_clock_or_meaning_is_refused[data2-4 rows for 91 steps of 3600 s]
+  caught  clock: late samples accepted: test_absent_rows_are_placed
+  caught  clock: accumulated rounding refused: test_time_is_checked_as_a_simulator_counts_it
+  caught  clock: rounding of FP32 times ignored: test_times_are_only_as_good_as_their_dtype[days since 1970-01-01]
+  caught  maps: one open file per replica: test_many_replicas_need_few_open_files
+  caught  packs: static array taken for a series: test_only_series_are_packed
+  caught  CF: fill value read as data: test_a_real_buoy[False]
+  caught  CF: packed values not unpacked: test_packed_values_are_unpacked
+  caught  CF: gaps marked by text pass: test_what_has_no_clock_or_meaning_is_refused[data11-missing_value is text]
+  caught  CF: start time forgotten: test_dates_need_a_start
+  caught  CF: ragged series joined: test_what_has_no_clock_or_meaning_is_refused[data6-several series in one]
+  caught  CF: invalid values pass: test_what_has_no_clock_or_meaning_is_refused[data9-1 values beyond valid_max 2.0]
+  caught  CF: time bounds taken for a signal: test_what_does_not_change_in_time
+  caught  CF: our own masks ignored: test_there_and_back
+  caught  CF: dates lose their origin: test_a_real_buoy[False]
+  MISSED  CF: view loses its offset
+  caught  CF: rounding in the wrong unit: test_times_are_only_as_good_as_their_dtype[days since 1970-01-01]
+  caught  HDF5: unwritten parts read as zeros: test_what_was_never_written_is_not_zero
+  caught  HDF5: lost source file read as zeros: test_what_was_never_written_is_not_zero
+  caught  HDF5: wrong episode: test_episodes_joined_in_one_array
+  caught  HDF5: lengths differ: test_one_group_per_episode
+  caught  LeRobot: frames out of order: test_damaged_episodes_are_refused[<lambda>-should have frames 0 to 19 in order]
+  caught  LeRobot: time stamps ignored: test_damaged_episodes_are_refused[<lambda>-up to 0.0.* s off their frame at 30 fps]
+  caught  LeRobot: cut file not named: test_unreadable_datasets_say_why
+  caught  LeRobot: change of task lost: test_sample_as_lerobot_wrote_it
+  caught  LeRobot: ragged rows: test_damaged_episodes_are_refused[<lambda>-encoder: nulls, or rows that are not of shape]
+  caught  LeRobot: other storage: test_unreadable_datasets_say_why
+
+After adding test_view_keeps_the_clock, --match 'view loses':
+1 faults, each in a fresh copy
+  caught  CF: view loses its offset: test_view_keeps_the_clock

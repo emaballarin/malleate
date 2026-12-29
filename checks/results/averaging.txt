@@ -1,0 +1,42 @@
+scalar AR(1), 200 replicas x 200000 steps, one kept every k = 100
+theta = k / correlation time; noise = its variance / signal variance
+each step kept is the mean of the first m base steps
+theta noise  true | pairs: m=1    m=5    m=10   m=20   m=50   m=100 | m=100 rollout | triplets (SD per replica):
+ 0.1  0.0  0.905 |        0.906  0.907  0.909  0.912  0.921  0.937 |     0.925     | m=1 0.906 (0.011), m=20 0.906 (0.011), m=100 0.906 (0.010)
+ 0.1  0.1  0.905 |        0.824  0.890  0.900  0.908  0.919  0.936 |     0.924     | m=1 0.905 (0.012), m=20 0.906 (0.011), m=100 0.906 (0.010)
+ 0.1  1.0  0.905 |        0.456  0.758  0.827  0.869  0.903  0.927 |     0.919     | m=1 0.904 (0.035), m=20 0.906 (0.012), m=100 0.906 (0.010)
+ 0.5  0.0  0.607 |        0.607  0.612  0.617  0.628  0.662  0.727 |     0.686     | m=1 0.607 (0.029), m=20 0.607 (0.029), m=100 0.607 (0.026)
+ 0.5  0.1  0.607 |        0.551  0.599  0.611  0.625  0.660  0.726 |     0.686     | m=1 0.610 (0.033), m=20 0.607 (0.029), m=100 0.607 (0.026)
+ 0.5  1.0  0.607 |        0.302  0.508  0.560  0.597  0.648  0.718 |     0.681     | m=1 0.615 (0.072), m=20 0.607 (0.031), m=100 0.607 (0.026)
+ 1.0  0.0  0.368 |        0.370  0.375  0.381  0.395  0.442  0.544 |     0.497     | m=1 0.366 (0.061), m=20 0.369 (0.054), m=100 0.367 (0.041)
+ 1.0  0.1  0.368 |        0.337  0.368  0.377  0.393  0.441  0.543 |     0.497     | m=1 0.367 (0.066), m=20 0.370 (0.055), m=100 0.367 (0.041)
+ 1.0  1.0  0.368 |        0.186  0.312  0.345  0.375  0.432  0.537 |     0.492     | m=1 0.369 (0.119), m=20 0.371 (0.059), m=100 0.367 (0.041)
+ 2.0  0.0  0.135 |        0.135  0.140  0.145  0.156  0.200  0.328 |     0.301     | m=1 0.140 (0.169), m=20 0.137 (0.146), m=100 0.141 (0.073)
+ 2.0  0.1  0.135 |        0.122  0.136  0.143  0.155  0.199  0.328 |     0.301     | m=1 0.142 (0.182), m=20 0.137 (0.147), m=100 0.141 (0.073)
+ 2.0  1.0  0.135 |        0.066  0.115  0.130  0.147  0.194  0.323 |     0.297     | m=1 0.144 (0.377), m=20 0.139 (0.155), m=100 0.141 (0.074)
+2-D linear system, relative error of the fitted A^k (Frobenius norm)
+  skip 0.4%, average 28.2%, average+triplets 0.8%
+  the triplet fit as a mini-batch loss |C2 - F C1|^2, relative error of its F
+    batch  16: one batch 6.4%, two halves 0.9%
+    batch  64: one batch 2.2%, two halves 0.7%
+    batch 256: one batch 1.0%, two halves 0.9%
+atom drifting from 9.900 to 10.296 in a periodic box of length 10
+  mean of wrapped coordinates 2.598, true 0.098
+differences of 1e-4 around a coordinate of 50, relative RMS error
+  FP32 then difference 1.6%, difference then FP32 2.5e-08
+angle turning 0.02 rad per step with noise 0.05 rad, factor of exp(i angle)
+over k = 100 steps, from the triplet fit on block means
+  true -0.367+0.802j
+  from the mean of (cos, sin) -0.367+0.802j
+  from the circular mean -0.367+0.802j
+resultant of 100 unrelated angles: median 0.083, 99th percentile 0.215
+resultant of 1000 unrelated angles: median 0.026, 99th percentile 0.067
+m at which a pairs fit is right: sqrt(3 noise tau) against the scalar runs above
+  theta 0.1 noise 0.1: 17.3 against 16.3
+  theta 0.1 noise 1.0: 54.8 against 53.7
+  theta 0.5 noise 0.1:  7.7 against  8.1
+  theta 0.5 noise 1.0: 24.5 against 25.6
+  theta 1.0 noise 0.1:  5.5 against  5.0
+  theta 1.0 noise 1.0: 17.3 against 17.7
+  theta 2.0 noise 0.1:  3.9 against  4.7
+  theta 2.0 noise 1.0: 12.2 against 13.2

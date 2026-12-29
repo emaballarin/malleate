@@ -1,0 +1,220 @@
+"""Check that raw arrays are written whole, and that every kind of damage is seen."""
+
+import hashlib
+from pathlib import Path
+
+import numpy as np
+import pytest
+import zarr
+
+from rawstore import (
+    ArrayWriter,
+    new_replica,
+    place_on_clock,
+    place_with_gaps,
+    seal,
+    verify,
+    write_array,
+    write_series,
+)
+
+DTYPES = ("f2", "f4", "f8", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "?")
+
+
+def sample(dtype: str, shape: tuple[int, ...] = (300, 7)) -> np.ndarray:
+    """Return values of a dtype, with NaN among floats."""
+    x = np.random.default_rng(0).integers(0, 2 if dtype == "?" else 100, shape)
+    x = x.astype(dtype)
+    if x.dtype.kind == "f":
+        x[5:9] = np.nan
+    return x
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_round_trip_and_damage(tmp_path: Path, dtype: str) -> None:
+    """Every dtype reads back exactly; a flipped bit or a lost file is reported."""
+    x = sample(dtype)
+    root = zarr.open_group(tmp_path / "raw", mode="w")
+    np.testing.assert_array_equal(write_array(root, "x", x, units="m")[:], x)
+    assert root["x"].attrs["units"] == "m" and verify(root) == {}
+    (file,) = (f for f in (tmp_path / "raw/x/c").rglob("*") if f.is_file())
+    data = bytearray(file.read_bytes())
+    data[len(data) // 2] ^= 8
+    file.write_bytes(data)
+    assert list(verify(root)) == ["x"]
+    file.unlink()
+    assert "ChunkNotFoundError" in verify(root)["x"]
+
+
+def test_blocks_of_any_length_give_the_same_array(tmp_path: Path, monkeypatch) -> None:
+    """Shards and digest do not depend on how the data arrives."""
+    monkeypatch.setattr("rawstore.CHUNK", 200)
+    monkeypatch.setattr("rawstore.SHARD", 800)
+    x, seals = sample("f4"), set()
+    root = zarr.open_group(tmp_path / "raw", mode="w")
+    for i, sizes in enumerate(([300], [1] * 300, [7, 100, 0, 193])):
+        writer = ArrayWriter(root, f"x{i}", x.shape, x.dtype)
+        for block in np.split(x, np.cumsum(sizes)[:-1]):
+            writer.append(block)
+        array = writer.close()
+        assert (array.chunks, array.shards) == ((7, 7), (28, 7))
+        np.testing.assert_array_equal(array[:], x)
+        seals.add(array.attrs["sha256"])
+    foreign = root.create_array("foreign", data=x, chunks=(50, 7))
+    seal(foreign)
+    assert seals == {root["foreign"].attrs["sha256"]}
+
+
+def test_seal_can_be_recomputed_without_this_module(tmp_path: Path) -> None:
+    """The digest covers the dtype, the shape and the little-endian contents."""
+    root = zarr.open_group(tmp_path / "raw", mode="w")
+    x = np.arange(6, dtype=">f4").reshape(3, 2)
+    text = b'["<f4", [3, 2]]' + x.astype("<f4").tobytes()
+    seal = write_array(root, "x", x.astype("<f4")).attrs["sha256"]
+    assert seal == hashlib.sha256(text).hexdigest()
+
+
+def test_wrong_lengths_and_types_are_refused(tmp_path: Path) -> None:
+    """A short, long or differently typed array is never sealed."""
+    root = zarr.open_group(tmp_path / "raw", mode="w")
+    writer = ArrayWriter(root, "x", (5, 2), "f4")
+    with pytest.raises(ValueError, match="expected float32"):
+        writer.append(np.ones((1, 2)))
+    writer.append(np.ones((3, 2), "f4"))
+    with pytest.raises(ValueError, match="3 of 5 rows"):
+        writer.close()
+    with pytest.raises(ValueError, match="more than 5 rows"):
+        writer.append(np.ones((3, 2), "f4"))
+    assert "sha256" not in root["x"].attrs
+
+
+def test_replica_is_all_or_nothing(tmp_path: Path) -> None:
+    """An error removes the replica; one left by a kill is replaced only on purpose."""
+    raw, clock = tmp_path / "raw", {"dt": 1, "dt_unit": "ms"}
+    with pytest.raises(RuntimeError), new_replica(raw, "a", **clock) as replica:
+        write_array(replica, "x", np.ones(3))
+        raise RuntimeError
+    with pytest.raises(ValueError, match="sealed"), new_replica(raw, "a", **clock) as r:
+        r.create_array("x", data=np.ones(3))
+    assert "a" not in zarr.open_group(raw)
+    zarr.open_group(raw).create_group("a", attributes={"complete": False})
+    with pytest.raises(FileExistsError, match="unfinished"):
+        new_replica(raw, "a", **clock).__enter__()
+    with new_replica(raw, "a", **clock, replace_unfinished=True, robot="r1") as replica:
+        write_array(replica, "x", np.ones(3))
+    attributes = {"dt": 1.0, "dt_unit": "ms", "complete": True, "robot": "r1"}
+    assert dict(zarr.open_group(raw)["a"].attrs) == attributes
+    with pytest.raises(FileExistsError, match="already"):
+        new_replica(raw, "a", **clock, replace_unfinished=True).__enter__()
+    for dt, unit in ((0, "ms"), (np.nan, "ms"), (1, "")):
+        with pytest.raises(ValueError, match="dt must be"):
+            new_replica(raw, "b", dt=dt, dt_unit=unit).__enter__()
+
+
+def test_times_find_their_steps(tmp_path: Path) -> None:
+    """Times give `every` and `offset` in steps of a replica, whatever its unit."""
+    clock = {"dt": 0.5, "dt_unit": "ns", "t0": 2}
+    with new_replica(tmp_path / "raw", "a", **clock) as replica:
+        write_array(replica, "x", np.ones(3))
+    times = 1000 * (2 + 0.5 * (6 + 4 * np.arange(5)))
+    assert place_on_clock(replica, times, "ps", 1e-3) == {"every": 4, "offset": 6}
+    nudged = times + 0.9 * np.array([1, -1, 1, 1, -1])
+    assert place_on_clock(replica, nudged, "ps", 1) == {"every": 4, "offset": 6}
+    for bad, resolution, error in (
+        (times, 126, "cannot be placed"),
+        (nudged, 0.5, "is not a step"),
+        (times - 4000, 1e-3, "is not a step"),
+        (times[::-1], 1e-3, "after the last"),
+        (np.delete(times, 2), 1e-3, "time 2 is 4 ns after"),
+        (times[:1], 1e-3, "at least two"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            place_on_clock(replica, bad, "ps", resolution)
+
+
+def test_a_drifting_recorder_is_refused(tmp_path: Path) -> None:
+    """A rate 30 ppm off the declared one is noticed, not stretched to fit."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ms") as replica:
+        write_array(replica, "x", np.ones(3))
+    times = np.round(np.arange(1000) * (1 + 30e-6), 3)
+    with pytest.raises(ValueError, match="time 50, 50.002 ms .* is not a step"):
+        place_on_clock(replica, times, "ms", 1e-3)
+
+
+def test_absolute_times_are_checked_as_closely(tmp_path: Path) -> None:
+    """Seconds since 1970 do not hide a late sample behind their own size."""
+    start = 1.767e9
+    clock = {"dt": 1, "dt_unit": "ms", "t0": start * 1e3}
+    with new_replica(tmp_path / "raw", "a", **clock) as replica:
+        write_array(replica, "x", np.ones(3))
+    times = start + 1e-3 * np.arange(100_000)
+    assert place_on_clock(replica, times, "s", 1e-6) == {"every": 1, "offset": 0}
+    times[70_000] += 5e-6
+    with pytest.raises(ValueError, match="time 70000, .* is not a step"):
+        place_on_clock(replica, times, "s", 1e-6)
+
+
+@pytest.mark.parametrize("dtype", ["f4", "i2", "?", ">f8"])
+@pytest.mark.parametrize("size", [1, 7, 10_000])
+def test_series_with_gaps(tmp_path: Path, monkeypatch, dtype: str, size: int) -> None:
+    """Lost readings and absent rows become gaps, whatever the block they fall in."""
+    monkeypatch.setattr("rawstore.BLOCK", size * 3 * np.dtype(dtype).itemsize)
+    rng = np.random.default_rng(size)
+    x = rng.integers(0, 2, (200, 3)).astype(dtype)
+    read_ok = rng.random(x.shape) > 0.1
+    read_ok[:40] = True  # the mask starts late, and must cover what came before
+    rows = np.flatnonzero(rng.random(200) > 0.2)
+    rows = np.unique([0, *range(30), *rows, 199])
+    present = np.zeros(200, bool)
+    present[rows] = True
+
+    def read(lo: int, hi: int):
+        """Return source rows, which hold only what was recorded."""
+        return x[rows[lo:hi]], read_ok[rows[lo:hi]]
+
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ms") as replica:
+        group = replica.create_group("g")
+        write_series(group, "x", read, rows, attributes={"units": "V", "name": "y"})
+        write_series(group, "y", lambda lo, hi: (x[lo:hi], None), np.arange(200))
+    ok = read_ok & present[:, None]
+    np.testing.assert_array_equal(group["x_ok"][:], ok)
+    np.testing.assert_array_equal(group["x"][:][ok], x[ok])
+    gaps = group["x"][:][~ok]
+    assert np.isnan(gaps).all() if group["x"].dtype.kind == "f" else not gaps.any()
+    assert group["x"].attrs["name"] == "y" and "y_ok" not in group
+    names = [group[k].metadata.dimension_names for k in ("x", "x_ok", "y")]
+    assert names == [("time", "x_1"), ("time", "x_1"), ("time", "y_1")]
+
+
+def test_absent_rows_are_placed(tmp_path: Path) -> None:
+    """Rows keep their steps, also on a slower clock; too few of them raise."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s", t0=50) as replica:
+        write_array(replica, "x", np.ones(3))
+    kept = np.array([0, 1, 2, 5, 6, 9])
+    stamps = 50 + 20 + 10 * kept + np.array([0, 9e-3, -9e-3, 0, 0, 0])
+    clock, rows = place_with_gaps(replica, stamps, "s", 0.0)
+    assert clock == {"every": 10, "offset": 20} and rows.tolist() == kept.tolist()
+    clock, rows = place_with_gaps(replica, 50 + kept / 60, "min", 1e-9)
+    for bad, error in (
+        (stamps + 0.02, "time 0, 20.02 s after t0, is not a step"),
+        (np.append(stamps, 1070), "7 rows for 101 steps of 10 s"),
+        (np.append(stamps, np.nan), "all finite"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            place_with_gaps(replica, bad, "s", 0.0)
+
+
+def test_axes_of_a_group_must_agree(tmp_path: Path) -> None:
+    """Series of different lengths need a group each; other axes need names."""
+    clock = {"dt": 1, "dt_unit": "ms"}
+    with (
+        pytest.raises(ValueError, match="g/y: time has 6 steps, and 5 elsewhere"),
+        new_replica(tmp_path / "raw", "a", **clock) as replica,
+    ):
+        group = replica.create_group("g")
+        write_array(group, "x", np.ones(5))
+        write_array(group, "y", np.ones(6))
+    with new_replica(tmp_path / "raw", "a", **clock) as replica:
+        write_array(replica.create_group("g"), "x", np.ones((5, 2)))
+        write_array(replica["g"], "mass", np.ones(9), dimensions=["atom"])
+        write_array(replica.create_group("h"), "x", np.ones(6))

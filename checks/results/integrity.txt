@@ -1,0 +1,20 @@
+one random bit flipped between 10% and 90% of a data file, 200 trials
+  safetensors          silently wrong 200, raised   0
+  npy                  silently wrong 200, raised   0
+  npz                  silently wrong   0, raised 200
+  Zarr, defaults       silently wrong 200, raised   0
+  Zarr, recipe         silently wrong   0, raised 200
+  Icechunk, defaults   silently wrong 199, raised   1
+  Lance, defaults      silently wrong 200, raised   0
+one data object deleted
+  Zarr, defaults       no error: 256 steps read as [0.]
+  Zarr, recipe         no error: 256 steps read as [nan]
+  Icechunk, defaults   StorageError
+  recipe, strict read  ChunkNotFoundError
+a replica written with new_replica: one bit flipped in each array, 200 trials
+  x         silently wrong   0, missed by verify   0, lost file: ChunkNotFoundError
+  x_drop10  silently wrong   0, missed by verify   0, lost file: ChunkNotFoundError
+  box       silently wrong   0, missed by verify   0, lost file: ChunkNotFoundError
+  charges   silently wrong   0, missed by verify   0, lost file: ChunkNotFoundError
+the gap mask's file deleted, then packed with default settings
+  refused (ChunkNotFoundError)

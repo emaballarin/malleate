@@ -1,0 +1,21 @@
+47681 atoms, 93% water
+10 frames, one every 100.0 ps, 10 used
+gzip keeps 100.0% of the trajectory file
+longest protein bond as stored: 7.97 to 8.03 nm
+XTC minus TRR: 0.000289 nm RMS; 0.001/sqrt(12) = 0.000289 nm
+TRR 24.0 bytes per atom per frame, velocities True
+bytes per atom per frame (uncompressed FP32 is 12)
+  whole system: 47681 atoms
+     3.46        XTC
+     9.08 2.62x  Zarr FP32, default codec
+     8.61 2.49x  Zarr FP32, shuffle + zstd
+     4.28 1.24x  Zarr FP32, PCodec
+     4.18 1.21x  Zarr int32 pm, shuffle + zstd
+     4.03 1.16x  Zarr int32 pm, PCodec
+  protein: 3341 atoms
+     3.83        XTC
+     8.49 2.21x  Zarr FP32, default codec
+     8.59 2.24x  Zarr FP32, shuffle + zstd
+     3.62 0.95x  Zarr FP32, PCodec
+     3.99 1.04x  Zarr int32 pm, shuffle + zstd
+     3.39 0.88x  Zarr int32 pm, PCodec

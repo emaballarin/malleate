@@ -1,0 +1,16 @@
+# distances and a torsion between water oxygens
+UNITS LENGTH=nm TIME=ps   # the defaults, spelt out
+d1: DISTANCE ATOMS=1,4
+DISTANCE ...
+  ATOMS=1,301
+  LABEL=d2 COMPONENTS
+... DISTANCE
+phi: torsion ATOMS=1,4,7,10
+c: COORDINATION ...
+  GROUPA=1 GROUPB=4-661:3 SWITCH={RATIONAL R_0=0.35 NN=6   # braces over two lines
+   MM=12}
+...
+r: RESTRAINT ARG=d1 AT=0.6 KAPPA=5.0
+PRINT ARG=d1,d2.x,phi,c,r.bias STRIDE=10 FILE=COLVAR
+ENDPLUMED
+this line is never read

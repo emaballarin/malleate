@@ -1,0 +1,38 @@
+Polars threads: 1; 400000 rows x 20 columns
+  read 74 MiB of text, PLUMED's default format
+    numpy.loadtxt                 209 MiB/s
+    pandas.read_csv               217 MiB/s
+    polars.read_csv, no header    469 MiB/s
+    read_colvar (NumPy)           133 MiB/s
+  read 100 MiB of text, FMT=%12.6f
+    numpy.loadtxt                 251 MiB/s
+    pandas.read_csv               221 MiB/s
+    read_colvar (NumPy)           169 MiB/s
+  raw store: 2.08 bytes per value
+  write 29 MiB of f4 so that it reads back exactly
+    numpy.savetxt                  20 MiB/s
+    Polars alone                  141 MiB/s
+    text is 2.59 times the binary size
+  write 58 MiB of f8 so that it reads back exactly
+    numpy.savetxt                  22 MiB/s
+    raw_to_colvar (Polars)        148 MiB/s
+    text is 1.23 times the binary size
+Polars threads: 2; 400000 rows x 20 columns
+  read 74 MiB of text, PLUMED's default format
+    numpy.loadtxt                 204 MiB/s
+    pandas.read_csv               215 MiB/s
+    polars.read_csv, no header    927 MiB/s
+    read_colvar (NumPy)           133 MiB/s
+  read 100 MiB of text, FMT=%12.6f
+    numpy.loadtxt                 250 MiB/s
+    pandas.read_csv               219 MiB/s
+    read_colvar (NumPy)           162 MiB/s
+  raw store: 2.08 bytes per value
+  write 29 MiB of f4 so that it reads back exactly
+    numpy.savetxt                  20 MiB/s
+    Polars alone                  208 MiB/s
+    text is 2.59 times the binary size
+  write 58 MiB of f8 so that it reads back exactly
+    numpy.savetxt                  22 MiB/s
+    raw_to_colvar (Polars)        190 MiB/s
+    text is 1.23 times the binary size

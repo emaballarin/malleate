@@ -1,0 +1,14 @@
+$ python time_batches.py packs/HASH --seed 1
+six replicas x 102400 steps x 100 atoms x 3, FP32, 703 MiB; virtual disk of a cloud sandbox, 2 cores
+evicted               10.55 ms/batch, storage   13.86 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      3.61 ms/batch, storage    3.38 MiB/batch, payload 0.88 MiB/batch
+cached                 0.32 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       0.72 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+evicted               10.61 ms/batch, storage   13.87 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      3.47 ms/batch, storage    3.39 MiB/batch, payload 0.88 MiB/batch
+cached                 0.31 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       0.73 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+evicted               10.47 ms/batch, storage   13.87 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      3.45 ms/batch, storage    3.36 MiB/batch, payload 0.88 MiB/batch
+cached                 0.33 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       0.75 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
