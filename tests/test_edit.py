@@ -1,6 +1,7 @@
 """Check that pieces, copies and derived variables say what the replica they come from says."""
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -15,11 +16,13 @@ from malleate.edit import families
 from malleate.edit import fingerprint
 from malleate.rawstore import arrays
 from malleate.rawstore import new_replica
+from malleate.rawstore import open_raw
 from malleate.rawstore import read_file
 from malleate.rawstore import verify
 from malleate.rawstore import write_array
 from malleate.rawstore import write_bytes
 from malleate.windowpack import build_pack
+from malleate.windowpack import pack_to_raw
 from malleate.windowpack import Windows
 
 CORE = {"sharding_indexed", "bytes", "blosc", "zstd", "crc32c"}
@@ -394,3 +397,102 @@ def test_a_lost_mask_stops_all_that_read_it(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="fast/pos_ok is lost"):
         raw_to_colvar(replica, tmp_path / "C", ["fast/pos"])
     assert not (tmp_path / "C").exists() and not list((tmp_path / "new").glob("*/zarr.json"))
+
+
+@pytest.mark.parametrize(
+    ("dtype", "middle", "mixes"),
+    [
+        ("f2", 3, lambda x: np.diff(x, axis=0, prepend=x[:1])),
+        ("f2", 3, lambda x: (np.cumsum(x, 0, dtype="f8") / 100).astype("f2")),
+        ("f4", 101325, lambda x: np.broadcast_to(x.mean(0, dtype="f8"), x.shape).astype("f4")),
+    ],
+    ids=["FP16 differences", "FP16 sum", "FP32 mean of a pressure"],
+)
+def test_mixed_steps_show_in_every_precision(tmp_path: Path, monkeypatch, dtype: str, middle: float, mixes) -> None:
+    """Few digits, or an offset that takes most of them, do not excuse a function that mixes steps."""
+    count, block = (150_000, 1 << 18) if dtype == "f2" else (6000, 1 << 12)  # a sum in FP16 ends at 65504
+    monkeypatch.setattr("malleate.edit.BLOCK", block)
+    drift = 5 * np.sin(np.arange(count) / 400) if middle > 3 else np.zeros(count)
+    x = (np.random.default_rng(0).normal(size=(count, 2)) + middle + drift[:, None]).astype(dtype)
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", x)
+    with pytest.raises(ValueError, match="depend on their neighbours"):
+        derive(replica, "g/y", mixes, ["g/x"])
+
+
+def test_rounding_is_no_mixing_of_steps(tmp_path: Path) -> None:
+    """A channel that is 0 but for rounding, which differs with the rows around it, is an honest result."""
+    rng = np.random.default_rng(0)
+    replica = make(tmp_path / "raw", 11, gaps=0)
+    noise = iter(rng.normal(size=(9, 203, 1)) * 1e-6)
+    for k in range(2):  # as a matrix product rounds, whose blocks depend on the number of rows
+        derive(
+            replica,
+            f"fast/y{k}",
+            lambda x: np.stack([x[:, 0, 0], next(noise)[: len(x), 0]], 1).astype("f4"),
+            ["fast/pos"],
+        )
+
+
+def writable(raw: Path) -> zarr.Group:
+    """Open the run as it is on disk now, whatever consolidated metadata say."""
+    return zarr.open_group(raw, use_consolidated=False)["run"]
+
+
+def test_other_handles_lose_nothing(tmp_path: Path) -> None:
+    """What was noted through another handle stays, and a handle that zarr opened by old metadata sees all."""
+    make(tmp_path / "raw", 12)
+    zarr.consolidate_metadata(tmp_path / "raw")
+    old, new = zarr.open_group(tmp_path / "raw")["run"], writable(tmp_path / "raw")
+    derive(new, "fast/a", lambda x: 2 * x, ["fast/pos"])
+    new.attrs["quality"] = "bad: sensor 3 loose"
+    derive(old, "fast/b", lambda x: 2 * x, ["fast/pos"])
+    old.attrs["seen"] = True
+    now = open_raw(tmp_path / "raw")["run"]
+    assert {"fast/a", "fast/a_ok", "fast/b", "fast/b_ok"} <= {*now.attrs["arrays"]}
+    assert verify(now) == verify(zarr.open_group(tmp_path / "raw")) == {}
+    cut(old, tmp_path / "new", {"copy": (0, None)})
+    assert "b" in open_raw(tmp_path / "new")["copy/fast"]
+    build_pack(tmp_path / "raw", tmp_path, ["fast/a", "fast/b"])
+    before = contents(now)
+    with pytest.raises(ValueError, match="returned shape"):
+        derive(old, "fast/c", lambda x: x[1:], ["fast/pos"])
+    assert contents(open_raw(tmp_path / "raw")["run"]) == before
+
+
+def test_notes_through_a_fresh_handle_survive_a_derivation(tmp_path: Path) -> None:
+    """An older handle writes its list of arrays, and not all that it remembers."""
+    old = make(tmp_path / "raw", 13)
+    writable(tmp_path / "raw").attrs["quality"] = "bad: sensor 3 loose"
+    derive(old, "fast/b", lambda x: 2 * x, ["fast/pos"])
+    assert writable(tmp_path / "raw").attrs["quality"] == "bad: sensor 3 loose"
+
+
+def test_the_list_follows_what_became_of_a_variable(tmp_path: Path, monkeypatch) -> None:
+    """A failure does not hide a loss, and a mask that is needed no more is not missed."""
+    replica = make(tmp_path / "raw", 14)
+    derive(replica, "fast/y", lambda x: 2 * x, ["fast/pos"])
+    for name in ("fast/y", "fast/y_ok"):
+        del replica[name]
+    with pytest.raises(ZeroDivisionError):
+        derive(replica, "fast/y", lambda x: 1 / 0, ["fast/pos"])
+    assert verify(replica) == {"run/fast/y": "missing", "run/fast/y_ok": "missing"}
+    derive(replica, "fast/y", np.nan_to_num, ["fast/pos"])
+    assert verify(replica) == {}
+    with monkeypatch.context() as patch:  # killed after the names were listed
+        patch.setattr("malleate.rawstore.SeriesWriter.close", lambda self: os._exit(9))
+        if (child := os.fork()) == 0:
+            derive(replica, "fast/z", lambda x: 2 * x, ["fast/pos"])
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 9
+    now = writable(tmp_path / "raw")
+    assert "fast/z_ok" in now.attrs["arrays"]
+    derive(now, "fast/z", np.nan_to_num, ["fast/pos"], replace_unfinished=True)
+    assert verify(now) == {}
+
+
+def test_families_survive_a_pack(tmp_path: Path) -> None:
+    """Pieces made coarser through a pack still know their run."""
+    replica = make(tmp_path / "raw", 15, gaps=0)
+    cut(replica, tmp_path / "pieces", {"a": (0, 80), "b": (40, 120)})
+    pack_to_raw(build_pack(tmp_path / "pieces", tmp_path, ["fast/pos"], every=2), tmp_path / "coarse")
+    assert {families(open_raw(tmp_path / "coarse"))(name) for name in "ab"} == {"run"}

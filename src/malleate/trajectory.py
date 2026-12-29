@@ -23,6 +23,7 @@ from pathlib import Path
 import MDAnalysis as mda
 import numpy as np
 import zarr
+from MDAnalysis.exceptions import NoDataError
 from MDAnalysis.lib.formats.libmdaxdr import XTCFile
 from scipy.sparse import coo_array
 from scipy.sparse.csgraph import breadth_first_order
@@ -85,7 +86,7 @@ def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None, t0: f
     exact = whole * timestep
     known, start = 2 * float(np.spacing(np.float32(abs(times[0])))), times[0] - exact[0]
     lap = 2**32 * timestep  # what the counter forgot
-    told = [np.rint(start / lap) * lap, t0]
+    told = [t0, np.rint(start / lap) * lap]
     if known <= timestep / 4:
         told.append(np.rint(start / timestep) * timestep)
     start = next((s for s in told if abs(s - start) <= known), 0)
@@ -98,9 +99,14 @@ def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None, t0: f
     return exact, 1e-6 * timestep
 
 
+def bonds_of(atoms: mda.AtomGroup) -> np.ndarray:
+    """Return the bonds of some atoms, none if the topology does not speak of bonds."""
+    return atoms.bonds.indices.reshape(-1, 2) if hasattr(atoms, "bonds") else np.empty((0, 2), "i8")
+
+
 def inner_bonds(atoms: mda.AtomGroup) -> np.ndarray:
     """Return the bonds within the selection as pairs of positions in it."""
-    bonds = atoms.bonds.indices
+    bonds = bonds_of(atoms)
     return np.searchsorted(atoms.indices, bonds[np.isin(bonds, atoms.indices).all(1)])
 
 
@@ -122,7 +128,7 @@ def links(universe: mda.Universe, atoms: mda.AtomGroup, topology: str | Path) ->
     Virtual sites, such as the fourth of a TIP4P water, have no bond in a .tpr file. They
     follow the first bonded atom of their residue.
     """
-    bonds, residue = universe.bonds.indices.reshape(-1, 2), universe.atoms.resindices
+    bonds, residue = bonds_of(universe.atoms), universe.atoms.resindices
     bonded = np.unique(bonds)
     first = np.full(len(universe.residues), -1)
     first[residue[bonded][::-1]] = bonded[::-1]
@@ -130,7 +136,7 @@ def links(universe: mda.Universe, atoms: mda.AtomGroup, topology: str | Path) ->
     if Path(topology).suffix.lower() != ".tpr":
         chosen = np.unique(atoms.resindices)
         if len(bare := chosen[(first[chosen] < 0) & (np.bincount(residue)[chosen] > 1)]):
-            raise ValueError(
+            raise NoDataError(
                 f"{topology} gives no bonds for {len(bare)} residues, such as "
                 f"{universe.residues[bare[0]].resname} {universe.residues[bare[0]].resid}, so molecules cannot be made "
                 "whole: use the .tpr file"

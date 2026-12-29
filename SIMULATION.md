@@ -126,7 +126,7 @@ The definition is PLUMED's own reader, [`IFile.cpp`](https://github.com/plumed/p
 - **Many columns, one array:** `variables={"descriptors": ["d1", "d2"]}` gives shape `(time, 2)`, with the names in `fields`. Periodic and other columns cannot share one.
 - **Restarts.** A restarted run repeats the header, and the rows since its checkpoint: one duplicated row even after a clean stop. The later rows are kept. A repeat without a new header is refused.
 - **A line cut short** is dropped with a warning. A killed run leaves half a number at the end of the file, which would read as a whole one, and PLUMED appends the header of the run that goes on to that same line.
-- **`NAN` in capitals** is a gap, as `raw_to_colvar` writes it, value by value. PLUMED's own `nan` and `inf` are kept as they are, without a mask, and stop a pack.
+- **`NAN` in capitals** is a gap, as `raw_to_colvar` writes it, value by value. PLUMED's own `nan` and `inf` are kept as they are, without a mask, and stop a pack. A variable that has both gaps and such values is refused.
 - **Refused:** missing or irregular times, rows with too few or too many columns, a header that changes. Files of the same grammar without a regular clock, such as OPES kernels, therefore do not pass.
 - **Averaging:** other columns get no `reduce`. Declare it where a mean makes sense.
 
@@ -143,7 +143,7 @@ The definition is PLUMED's own reader, [`IFile.cpp`](https://github.com/plumed/p
 - **Limit:** a molecule that really moves by more than half the shortest box vector between two frames may not be followed. The attribute `furthest_move` records the largest move that was stored, in lengths of that vector. Near 0.5 or above, distrust it: water in a solvated protein gets there when frames are 100 ps apart.
 - **Constant pressure:** an atom $k$ boxes away from the first one inherits $k$ times the fluctuation of the box length. This [distorts diffusion in long runs](https://doi.org/10.1021/acs.jctc.3c00308), and not internal coordinates. Raw keeps the reversible form; another scheme can be computed from it and the box.
 - **Chains** keep the arrangement of the first frame, which may put them in different images.
-- **A deformed box** may be described by other vectors from one frame to the next, and nothing moves for it. A box that shrinks or grows, by whatever factor, keeps its vectors, and molecules move with it.
+- **A deformed box** may be described by other vectors from one frame to the next, and nothing moves for it, as long as no vector leans by more than half of another between two frames. A box that shrinks or grows, by whatever factor, keeps its vectors, and molecules move with it.
 - **The box** comes from MDAnalysis, which rebuilds it from lengths and angles: it is within 5e-7 nm of the file's. One that is not lower triangular would be stored rotated; GROMACS writes none.
 - **No box,** as for a molecule in vacuum: positions are taken as they are, and `box` is absent.
 - **Exact times.** These files store times in FP32, which is too coarse for a fine clock after a while. Pass `timestep`, the MD step, to compute them from the step numbers, checked against the file. Step 0 need not be at time 0 (`tinit`): the time that the file gives it is used if it is a whole number of steps, which FP32 tells up to some 4 ns at 2 fs. Later, pass it as `t0` of the replica.

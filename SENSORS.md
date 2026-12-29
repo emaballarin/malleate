@@ -70,16 +70,16 @@ with new_replica("raw.zarr", "buoy", dt=600, dt_unit="s", t0=start_of(buoy)) as 
     xarray_to_raw(buoy, replica, group="weather")
 ```
 
-- **Open with `decode_cf=False`.** Values then keep their recorded dtype, and the importer applies the CF rules itself. A decoded `Dataset` works too, but its integers have already become floats, and FP32 times their rounding.
+- **Open with `decode_cf=False`.** Values then keep their recorded dtype, and the importer applies the CF rules itself. A decoded `Dataset` works too, but its integers have already become floats, FP32 times their rounding, and gap markers that xarray missed are readings by then.
 - **Select, rename and annotate in xarray first.** Everything in the `Dataset` that depends on time is imported. There is no second syntax for choosing.
 - **One station per replica:** import `data.isel(station=i)` for each. Importing them together makes the station a channel, and a split by replica can then no longer separate stations.
 
 | In the dataset | In raw |
 |---|---|
 | Dates, on the standard calendar | Steps. `t0` counts from 1970-01-01 UTC, noted in `t0_since`, whatever the file counts from |
-| `_FillValue`, `missing_value`, NaN | NaN with `VARIABLE_ok` false; 0 for integers. A marker in FP64 also marks FP32 data that hold its rounding, which xarray misses |
+| `_FillValue`, `missing_value`, NaN | NaN with `VARIABLE_ok` false; 0 for integers. Markers are compared with what the file holds, before unpacking. That finds some that xarray misses: one in FP64 for FP32 data, or one that an FP32 scale rounds |
 | A boolean `VARIABLE_ok` beside a variable | Its mask, matched by the names of the axes, in its own shape |
-| `scale_factor`, `add_offset`, `_Unsigned` | Unpacked values, in the dtype xarray chooses; the packing is noted |
+| `scale_factor`, `add_offset`, `_Unsigned` | Unpacked values, in the dtype xarray chooses, or FP64 for a scale in whole numbers; the packing is noted |
 | Other attributes | Kept |
 | Heights, stations, coordinates | Arrays without time, if they share an axis with a series, with NaN where missing. Text and single values become attributes, unpacked, with `NAME_units` |
 | Bounds of the time axis or of a climatology, text and dates that change in time, other time axes | Left out, and listed in `skipped`. Import another axis with `time=` |

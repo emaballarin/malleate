@@ -348,3 +348,52 @@ def test_what_a_mask_hides_need_not_be_valid(tmp_path: Path, x: np.ndarray, attr
     replica = load(data, tmp_path / "raw")
     assert replica["signals/x_ok"][:].tolist() == [True, False, True]
     assert seals(load(raw_to_xarray(replica, "signals"), tmp_path / "again")) == seals(replica)
+
+
+@pytest.mark.parametrize(
+    ("x", "attrs", "values"),
+    [
+        (
+            np.array([100, -999999999, 300], "i4"),
+            {"_FillValue": np.int32(-999999999), "scale_factor": np.float32(0.01)},
+            [1, 3],
+        ),
+        (
+            np.array([100, -(2**31) + 1, 300], "i4"),
+            {"_FillValue": np.int32(-(2**31) + 1), "scale_factor": np.float32(0.01)},
+            [1, 3],
+        ),
+        (np.array([10, -1, 100], "i1"), {"missing_value": np.int8(-1), "_Unsigned": "true"}, [10, 100]),
+        (np.array([10, -1, 100], "i1"), {"missing_value": np.uint8(255), "_Unsigned": "true"}, [10, 100]),
+        (np.array([10.0, -99.9, 30]), {"missing_value": -99.9, "scale_factor": np.float32(0.5)}, [5, 15]),
+    ],
+)
+def test_markers_count_before_anything_is_converted(tmp_path: Path, x: np.ndarray, attrs: dict, values: list) -> None:
+    """xarray compares them after unpacking, where rounding or a change of sign hides them."""
+    group = load(series(x, **attrs), tmp_path / "raw")["signals"]
+    assert group["x_ok"][:].tolist() == [True, False, True]
+    np.testing.assert_allclose(group["x"][:][[0, 2]], values, rtol=1e-6)
+
+
+def test_a_marker_of_another_dtype_marks_nothing_else(tmp_path: Path) -> None:
+    """-999 in 16 bits is 25 in 8 bits, which is a reading."""
+    group = load(series(np.array([25, 7], "i1"), missing_value=np.int16(-999)), tmp_path / "raw")["signals"]
+    assert group["x"][:].tolist() == [25, 7] and "x_ok" not in group
+
+
+def test_packing_in_whole_numbers_and_capitals(tmp_path: Path) -> None:
+    """A scale of 10 in 16 bits does not overflow them, and `True` is true."""
+    group = load(series(np.array([10, 5000], "i2"), scale_factor=np.int16(10)), tmp_path / "raw")["signals"]
+    assert group["x"][:].tolist() == [100, 50_000]
+    group = load(series(np.array([10, -56], "i1"), _Unsigned="True"), tmp_path / "raw2")["signals"]
+    assert group["x"][:].tolist() == [10, 200]
+
+
+def test_a_view_misses_a_lost_mask(tmp_path: Path) -> None:
+    """Without it, gaps in integers would read as 0."""
+    data = series(np.array([3, 0, 5]))
+    data["x_ok"] = ("time", np.array([True, False, True]))
+    replica = load(data, tmp_path / "raw")
+    del replica["signals/x_ok"]
+    with pytest.raises(ValueError, match="x_ok is lost"):
+        raw_to_xarray(replica, "signals")

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import ExitStack
 from itertools import accumulate
 from itertools import pairwise
@@ -26,7 +27,9 @@ from .rawstore import ArrayWriter
 from .rawstore import BLOCK
 from .rawstore import check_dimensions
 from .rawstore import mask_of
+from .rawstore import members_of
 from .rawstore import new_replica
+from .rawstore import open_raw
 from .rawstore import read_blocks
 from .rawstore import seal_of
 from .rawstore import SeriesWriter
@@ -35,7 +38,7 @@ from .windowpack import check
 from .windowpack import EXACT
 
 ALIKE = 1e-3  # of what a channel varies: how closely a block and its half must agree
-ROUNDING = 256  # units in the last place of its largest value, on top
+ROUNDING = 16  # units in the last place of the largest number in or out, on top
 OWN = {"complete", "arrays"}  # attributes that every replica gets for itself
 OF_THE_WHOLE = {"absent_rows"}  # attributes of a group that are false of a part of it
 
@@ -86,6 +89,7 @@ def cut(
     Pieces of one run are not independent. Leave steps out between two that go to
     different splits: several times the longest correlation time. See `families`.
     """
+    replica = open_raw(replica)
     if not replica.attrs.get("complete"):
         raise ValueError(f"{replica.path} is unfinished")
     if lost := [path for path in replica.attrs.get("arrays", []) if path not in replica]:
@@ -109,7 +113,7 @@ def cut(
             )
         spans[name] = start, stop
 
-    groups = {path_in(replica, g): g for _, g in replica.members(max_depth=None) if isinstance(g, zarr.Group)}
+    groups = {path_in(replica, g): g for g in members_of(replica) if isinstance(g, zarr.Group)}
     run = replica.attrs.get("cut_from", {}).get("run", replica.basename)
     origin = {"replica": replica.basename, "run": run, "fingerprint": fingerprint(replica)}
     step = {k: replica.attrs[k] for k in ("dt", "dt_unit")}
@@ -226,6 +230,7 @@ def derive(
     parent, _, leaf = name.rpartition("/")
     if not parent or not leaf:
         raise ValueError(f"{name!r}: name a group and a variable in it")
+    handle, replica = replica, open_raw(replica)
     clear_unfinished(replica, name, replace_unfinished=replace_unfinished)
     clock, steps = shared_clock(replica, inputs)
     created = next((p for p in accumulate(parent.split("/"), "{}/{}".format) if p not in replica), None)
@@ -234,18 +239,21 @@ def derive(
         raise ValueError(f"{name}: {parent} runs on another clock than {list(inputs)}, name another group")
 
     origin = {"derived_from": {v: seal_of(replica[v]) for v in inputs}}
+    masked, listed = f"{name}_ok", {*open_raw(replica).attrs.get("arrays", [])}
     try:
         writer, seen = None, 0
         for blocks, whole in read_together(replica, inputs, steps):
             seen, half, alone = seen + len(whole), len(whole) // 2, None
             # before the function sees the block, and in copies: it may change its input, and reuse its output
             if writer is None or seen == steps:
-                alone = np.array(function(*(b[half:].copy() for b in blocks)))
+                parts = [b[half:].copy() for b in blocks]
+                largest = max(float(np.abs(np.where(np.isfinite(b), b, 0)).max()) for b in parts)
+                alone = np.array(function(*parts))
             y = np.asarray(function(*blocks))
             if y.shape[:1] != whole.shape:
                 raise ValueError(f"{name}: the function returned shape {y.shape} for {len(whole)} steps")
             if alone is not None:
-                check_steps_alone(name, alone, y[half:])
+                check_steps_alone(name, alone, y[half:], largest)
             if writer is None:
                 same = y.shape[1:] == blocks[0].shape[1:]
                 names = dimensions or (replica[inputs[0]].metadata.dimension_names if same else None)
@@ -254,7 +262,8 @@ def derive(
             wide = whole.reshape(whole.shape + (1,) * (y.ndim - 1))
             ok = np.broadcast_to(wide, y.shape) if y.dtype.kind not in "fc" else ~np.isnan(y) | wide
             writer.append(y, None if whole.all() else ok)
-        list_arrays(replica, add=[name] + [f"{name}_ok"] * (writer.mask is not None))  # before they are sealed
+        with_mask = writer.mask is not None  # listed before they are sealed, and an earlier mask no more
+        list_arrays(handle, add={name, masked} if with_mask else {name}, remove=set() if with_mask else {masked})
         return writer.close()
     except BaseException:
         for leftover in (leaf, f"{leaf}_ok"):
@@ -262,21 +271,24 @@ def derive(
                 del group[leftover]
         if created is not None:
             del replica[created]
-        list_arrays(replica, remove=[name, f"{name}_ok"])
+        list_arrays(handle, remove={name, masked} - listed)  # what was lost before is still missing
         raise
 
 
-def list_arrays(replica: zarr.Group, add: Sequence[str] = (), remove: Sequence[str] = ()) -> None:
+def list_arrays(
+    replica: zarr.Group, add: AbstractSet[str] = frozenset(), remove: AbstractSet[str] = frozenset()
+) -> None:
     """Keep the list of what a finished replica holds, by which `verify` misses what is gone.
 
-    It is read again first: another handle may have changed it since this one was opened.
+    It is read again first, and nothing else that this handle remembers is written: another
+    handle may have changed the attributes since it was opened.
     """
     now = zarr.open_group(replica.store, path=replica.path, mode="r+", use_consolidated=False)
     if "arrays" in now.attrs:
-        held = sorted({*now.attrs["arrays"], *add} - {*remove})
+        held = sorted({*now.attrs["arrays"], *add} - remove)
         if held != now.attrs["arrays"]:
             now.update_attributes({"arrays": held})
-            replica.attrs["arrays"] = held
+        replica.metadata.attributes["arrays"] = held
 
 
 def clear_unfinished(replica: zarr.Group, name: str, *, replace_unfinished: bool) -> None:
@@ -290,6 +302,7 @@ def clear_unfinished(replica: zarr.Group, name: str, *, replace_unfinished: bool
         raise FileExistsError(f"{name} is unfinished: pass replace_unfinished")
     for array in found:
         del replica[path_in(replica, array)]
+    list_arrays(replica, remove={name, f"{name}_ok"})
 
 
 def shared_clock(replica: zarr.Group, variables: Sequence[str]) -> tuple[dict[str, int], int]:
@@ -327,20 +340,22 @@ def read_together(
         yield blocks, whole
 
 
-def check_steps_alone(name: str, alone: np.ndarray, y: np.ndarray) -> None:
+def check_steps_alone(name: str, alone: np.ndarray, y: np.ndarray, largest: float) -> None:
     """Refuse a function whose steps depend on their neighbours: its result would depend on the blocks.
 
     `alone` is the result for the second half of a block, and `y` that half of the result.
-    They may differ by rounding, and by a small part of what each channel varies.
+    They may differ by a small part of what each channel varies, and by rounding, which goes
+    by the largest number in the channel or, as in sums that cancel, among the inputs.
     """
     if alone.shape != y.shape or y.dtype.kind not in "fc":
         same = np.array_equal(alone, y)
     else:
-        some = np.isfinite(y)
-        middle = np.where(some, y, 0).sum(0) / np.maximum(some.sum(0), 1)
-        spread = np.abs(np.where(some, y - middle, 0)).max(0, initial=0)
-        largest = np.abs(np.where(some, y, 0)).max(0, initial=0)
-        allowed = ALIKE * spread + ROUNDING * np.finfo(y.dtype).eps * largest
-        same = np.array_equal(some, np.isfinite(alone)) and (np.abs(np.where(some, alone - y, 0)) <= allowed).all()
+        some, eps = np.isfinite(y), np.finfo(y.dtype).eps
+        same = np.array_equal(some, np.isfinite(alone))
+        wide = np.result_type(y, "f8")  # FP16 cannot hold a sum over many steps
+        alone, y = (np.where(some, v, 0).astype(wide) for v in (alone, y))
+        spread = np.abs(np.where(some, y - y.sum(0) / np.maximum(some.sum(0), 1), 0)).max(0, initial=0)
+        allowed = ALIKE * spread + ROUNDING * eps * np.maximum(np.abs(y).max(0, initial=0), largest)
+        same = same and (np.abs(alone - y) <= allowed).all()
     if not same:
         raise ValueError(f"{name}: steps depend on their neighbours, so the result would depend on how it is read")

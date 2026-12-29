@@ -19,6 +19,7 @@ import zarr
 
 from .rawstore import ArrayWriter
 from .rawstore import BLOCK
+from .rawstore import mask_of
 from .rawstore import PICOSECONDS
 from .rawstore import place_with_gaps
 from .rawstore import plain
@@ -76,22 +77,38 @@ def start_of(dataset: xr.Dataset, time: str = "time") -> float:
     return float(times_of(dataset, time)[0][0])
 
 
+def held_as(marker: np.ndarray, dtype: np.dtype) -> np.ndarray:
+    """Return markers of a gap as data of a dtype hold them, without those that it cannot hold.
+
+    -99.9 in FP64 is no value of an FP32 array, but its rounding is. Whole numbers of the same
+    size are the same bits, with a sign or without.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        held = marker.astype(dtype)
+    if dtype.kind == "f":
+        return held
+    return held[(held == marker) | (marker.dtype.kind in "iu" and marker.dtype.itemsize == dtype.itemsize)]
+
+
 def readings(name: Hashable, x: xr.Variable, shown: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Return the values of a variable by the CF rules, and which are not missing.
 
     What a mask that comes with it hides, where `shown` is false, need not be a valid value.
     """
-    x = x.load().copy(deep=False)
+    x, gaps = x.load().copy(deep=False), []
     for key in MARKERS:
         if key in x.attrs:
-            marker = np.asarray(x.attrs[key])
+            marker = np.asarray(x.attrs[key]).reshape(-1)
             if marker.dtype.kind not in "iuf":
                 raise ValueError(f"{name}: {key} is text, and would mark nothing")
-            if x.dtype.kind == "f":  # -99.9 in FP64 is no value of an FP32 array, but its rounding is
-                with np.errstate(over="ignore"):
-                    x.attrs[key] = marker.astype(x.dtype)
+            gaps += held_as(marker, x.dtype).tolist()
+    if "_Unsigned" in x.attrs:
+        x.attrs["_Unsigned"] = str(x.attrs["_Unsigned"]).lower()
+    for key in ("scale_factor", "add_offset"):
+        if np.asarray(x.attrs.get(key)).dtype.kind in "iu":  # 5000 x 10 does not fit into 16 bits
+            x.attrs[key] = np.float64(np.asarray(x.attrs[key]).item())
     seen = xr.decode_cf(xr.Dataset({name: x}), decode_times=False)[name]
-    ok = seen.notnull().values
+    ok = seen.notnull().values & ~np.isin(x.values, np.array(gaps, x.dtype))  # which xarray unpacks first
     values = seen.values if any(k in x.attrs for k in PACKING) else x.values
     unwritten = UNWRITTEN.get(x.dtype.str[1:])
     seen = ok if shown is None else ok & shown
@@ -270,6 +287,8 @@ def raw_to_xarray(replica: zarr.Group, group: str) -> xr.Dataset:
     `rawstore.verify` for that. `to_netcdf` and the like work from here.
     """
     node, clock = replica[group], replica.attrs
+    for name in node.array_keys():
+        mask_of(replica, f"{group}/{name}")  # raises if it is lost
     view = xr.open_zarr(replica.store, group=node.path, consolidated=False, decode_cf=False, chunks=None)
     steps = np.arange(view.sizes["time"]) * node.attrs.get("every", 1)
     times = clock.get("t0", 0.0) + (steps + node.attrs.get("offset", 0)) * clock["dt"]

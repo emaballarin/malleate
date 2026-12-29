@@ -189,8 +189,9 @@ def test_long_runs_outlast_the_rounding_of_their_clock(tmp_path: Path) -> None:
     topology.addAtom("X", None, topology.addResidue("X", topology.addChain()))
     run = app.Simulation(topology, system, mm.VerletIntegrator(0.002), mm.Platform.getPlatform("Reference"))
     run.context.setPositions([[0, 0, 0]])
-    for part in range(2):  # the second goes on from the clock of the first, and names its time in round numbers
-        with new_replica(tmp_path / "raw", f"{part}", dt=100, dt_unit="ps", t0=1500.0 * part) as replica:
+    for part in range(3):  # the second starts at a round time, and the third at what the clock says
+        t0 = 1500.0 * part if part < 2 else run.context.getTime().value_in_unit(mm.unit.picosecond)
+        with new_replica(tmp_path / "raw", f"{part}", dt=100, dt_unit="ps", t0=t0) as replica:
             openmm_to_raw(run, replica, frames=5, every=150_000)
         run.step(150_000)
     assert run.context.getTime()._value != run.currentStep * 0.002

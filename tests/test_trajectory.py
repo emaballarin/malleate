@@ -545,3 +545,21 @@ def test_bonds_are_needed_for_what_is_selected(tmp_path: Path) -> None:
     with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ps") as replica:
         trajectory_to_raw(topology, trajectory, replica, selection="resid 1")
     assert replica["particles/positions"].shape == (3, 4, 3)
+
+
+def test_a_small_start_is_kept_in_a_long_run() -> None:
+    """A run that starts at 0.01 ps and is read from 100 ns on, where FP32 resolves 0.008 ps."""
+    steps = 50_000_000 + 5000 * np.arange(5)
+    times = (0.01 + steps * 0.002).astype("f4").astype("f8")
+    np.testing.assert_allclose(clock_of(times, steps, 0.002, 0.01)[0], 0.01 + steps * 0.002, rtol=1e-14)
+
+
+def test_ions_need_no_bonds(tmp_path: Path) -> None:
+    """A topology without a word on bonds serves for residues of one atom each."""
+    box = np.repeat(5 * np.eye(3)[None], 4, 0)
+    x = np.random.default_rng(0).random((1, 9, 3)) * 5 + 0.4 * np.arange(4)[:, None, None]
+    topology, trajectory = write_run(tmp_path, x, box, 1)
+    assert "CONECT" not in topology.read_text()
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ps") as replica:
+        trajectory_to_raw(topology, trajectory, replica, selection="all")
+    np.testing.assert_allclose(replica["particles/positions"][:], x, atol=0.002)

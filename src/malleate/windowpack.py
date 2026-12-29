@@ -335,6 +335,8 @@ def pack_replica(replica: zarr.Group, files: Path, spec: dict) -> dict[str, obje
         }
         publish(facts, lambda f: f.write(json.dumps(found).encode()))
     clock = {k: replica.attrs[k] for k in ("dt", "dt_unit", "t0") if k in replica.attrs}
+    if run := replica.attrs.get("cut_from", {}).get("run"):  # what `families` goes by
+        clock["run"] = run
     return {"file": path.name} | json.loads(facts.read_text()) | clock
 
 
@@ -382,7 +384,7 @@ def build_pack(
         "dtype": dtype,
     }
     out = Path(out)
-    entries = {r: pack_replica(root[r], out / "files", spec) for r in names}
+    entries = {r: pack_replica(open_raw(root[r]), out / "files", spec) for r in names}
     text = json.dumps(spec | {"replicas": entries}, indent=2, sort_keys=True)
     pack = out / hashlib.sha256(text.encode()).hexdigest()[:16]
     if not (pack / "pack.json").exists():
@@ -445,7 +447,8 @@ def pack_to_raw(pack: str | Path, raw: StoreLike | zarr.Group) -> None:
     for replica, entry in spec["replicas"].items():
         tensors = map_tensors(replica_path(pack, replica))
         clock = {k: entry[k] for k in ("dt", "dt_unit", "t0") if k in entry}
-        with new_replica(raw, replica, **clock, **origin) as root:
+        family = {"cut_from": {"run": entry["run"]}} if "run" in entry else {}
+        with new_replica(raw, replica, **clock, **origin, **family) as root:
             for name in spec["variables"]:
                 parent, _, leaf = name.rpartition("/")
                 group = root.require_group(parent)

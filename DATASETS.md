@@ -76,7 +76,7 @@ run/                       dt 0.1, dt_unit ps
   topology/                bonds, masses, charges, resids, as from a .tpr
 ```
 
-- **The clock is checked before the first step,** so a wrong `dt` costs no simulation. The first frame is the state as it is, and `t0` must be the simulation's time at that moment.
+- **The clock is checked before the first step,** so a wrong `dt` costs no simulation. The first frame is the state as it is, and `t0` must be the simulation's time at that moment, to 1% of an MD step: OpenMM's clock is a sum that rounds, so 700 ps may read 699.999999997.
 - **Positions are continuous** in time as OpenMM hands them out, also across the box, on all four of its platforms. They are not rounded to 0.001 nm as in an `.xtc`. Molecules are whole if they were at the start.
 - **Velocities lag.** OpenMM's leapfrog integrators (Verlet, Langevin, LangevinMiddle, Nosé–Hoover) hold them half an MD step before the positions. The attribute `behind` says so, in ps.
 - **`atoms=`** stores some of the atoms, with the bonds among them.
@@ -111,7 +111,7 @@ derive(
 ```
 
 - **The function** gets a block of steps per input, time first, and returns as many steps. The dtype it returns is the one stored.
-- **Each step stands alone.** The function sees blocks of a size that is not its business, so a mean over time, a running sum or a difference between steps would depend on that size. The first block and the last are computed once more from their second halves, and a function that then says something else, by more than 0.1% of what a channel varies, is refused. For quantities between steps, difference the windows.
+- **Each step stands alone.** The function sees blocks of a size that is not its business, so a mean over time, a running sum or a difference between steps would depend on that size. The first block and the last are computed once more from their second halves, and a function that then says something else is refused. Rounding is let through: 0.1% of what a channel varies, and 16 units in the last place of the largest number that goes in or comes out. In FP16 that is 2% of this number, so derive in FP32 where it matters. For quantities between steps, difference the windows.
 - **In place or not,** the function may change its input and reuse its output.
 - **Gaps** reach the function as NaN. A NaN in the result is a gap at a step where a reading was missing, and an error at any other; infinity is always an error. Results that are not floating-point, such as contacts, are gaps at every step where any reading is missing, because a comparison with NaN is false. **The function has to see to that itself inside a floating-point result:** `(x < 3).mean(1)` counts a missing distance as no contact.
 - **Variables must share a clock.** Otherwise build a pack on a common one, and derive in `pack_to_raw` of it.
@@ -132,7 +132,7 @@ cut(run, "pieces.zarr", pieces)
 
 - **A piece is a replica like any other.** It keeps the times of its steps, through `t0`, and packs with the settings that suit the whole, if it is long enough for them. Its windows are those of the whole that lie in it, from the pack's `offset` on, if it starts at a multiple of the pack's `every` and of the stride.
 - **A start** must be a multiple of every group's `every`.
-- **A group without a step in the piece** is left out, such as a last state in the first piece.
+- **A group without a step in the piece** is left out, such as a last state in the first piece, unless it also holds something that does not change in time.
 - **What does not change in time,** such as the topology and the input files, goes into each piece.
 - **Any number of pieces, one pass.** They may overlap, for the memory of up to a shard, 128 MiB, for each that covers the same steps. `cut_from` records the replica, the run it goes back to, the steps, and the fingerprint of the replica.
 - **`(0, None)` copies a replica:** the same seals, attributes and packs. `fingerprint` gives one digest for all its arrays, equal for equal data wherever it is stored.
@@ -155,7 +155,7 @@ assert from_json(Path("splits.json").read_bytes()) == splits
 ordered = Splits(train=("run-0", "run-1"), eval=("run-2",), test=("run-3",))
 ```
 
-- **Families stay together.** `family=` is a function that names what replicas share. `families(store)` gives the run that each was cut from, by its notes. **Without it, a store that holds a run beside its pieces is split across them,** and training sees the steps of the test set. Pass a function of your own for what the store cannot know, such as runs that continue one another: `lambda name: name.rpartition("-")[0]`.
+- **Families stay together.** `family=` is a function that names what replicas share. `families(store)` gives the run that each was cut from, by its notes, also after a detour through a pack. **Without it, a store that holds a run beside its pieces is split across them,** and training sees the steps of the test set. Pass a function of your own for what the store cannot know, such as runs that continue one another: `lambda name: name.rpartition("-")[0]`.
 - **Fractions** are of families, not of steps.
 - **Pieces of one long run** have no independent family to go to. Split them in time, as in `ordered`, with a gap between them. One of several times the slowest correlation time makes them nearly independent; a random split of adjacent pieces does not.
 - **The generator** is an argument without a default. Log its seed.

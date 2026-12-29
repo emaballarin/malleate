@@ -14,6 +14,7 @@ import zarr
 from openmm import unit
 from openmm.app import Simulation
 
+from .rawstore import PICOSECONDS
 from .rawstore import place_on_clock
 from .rawstore import SeriesWriter
 from .topology import write_atoms
@@ -39,8 +40,9 @@ def openmm_to_raw(
     """Advance a simulation, and add `frames` frames, `every` MD steps apart, to a replica.
 
     The first frame is the state before the first step, so a run takes `(frames - 1) *
-    every` steps. The replica's `t0` must be the simulation's time at that moment, and
-    `dt` must divide the interval between frames: both are checked before anything runs.
+    every` steps. The replica's `t0` must be the simulation's time at that moment, to 1% of
+    an MD step, because OpenMM's clock is a sum that rounds, and `dt` must divide the interval
+    between frames: both are checked before anything runs.
     To continue in another replica, take `every` steps first. `atoms` are the indices to
     store, all by default.
 
@@ -56,13 +58,13 @@ def openmm_to_raw(
     if len(chosen) == 0 or (np.diff(chosen) < 1).any() or chosen[0] < 0 or chosen[-1] >= system.getNumParticles():
         raise ValueError("atoms must be distinct indices in increasing order")
     step = simulation.integrator.getStepSize().value_in_unit(unit.picosecond)
-    state = context.getState()
-    before, done = state.getTime().value_in_unit(unit.picosecond), state.getStepCount()
+    before = context.getState().getTime().value_in_unit(unit.picosecond)
     # OpenMM adds the step to its clock over and over, and the rounding of that adds up
-    start = done * step if abs(before - done * step) <= 1e-6 * step + done * np.spacing(before) else before
+    t0 = replica.attrs.get("t0", 0.0) * PICOSECONDS.get(replica.attrs["dt_unit"], 1)
+    start = t0 if abs(before - t0) <= 0.01 * step else before
     clock = place_on_clock(replica, start + every * step * np.arange(frames), "ps", 1e-6 * step)
     if clock["offset"]:
-        raise ValueError(f"{replica.path}: the simulation is at {start:.10g} ps, pass that as `t0`")
+        raise ValueError(f"{replica.path}: the simulation is at {start} ps, pass that as `t0`")
 
     write_topology(replica, simulation, chosen)
     group = replica.create_group("particles", attributes=clock)

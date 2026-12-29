@@ -453,7 +453,7 @@ def arrays(node: zarr.Group | zarr.Array) -> list[zarr.Array]:
     """List every array at or below a node, by path."""
     if isinstance(node, zarr.Array):
         return [node]
-    found = [m for _, m in node.members(max_depth=None) if isinstance(m, zarr.Array)]
+    found = [m for m in members_of(node) if isinstance(m, zarr.Array)]
     return sorted(found, key=lambda a: a.path)
 
 
@@ -535,6 +535,20 @@ async def folders_in(group: zarr.Group, known: set[str]) -> list[str]:
     return found
 
 
+def members_of(group: zarr.Group) -> list[zarr.Array | zarr.Group]:
+    """Return all arrays and groups in a group as they are now.
+
+    Zarr goes by consolidated metadata where it finds some, and writes them into a replica,
+    out of date, when an attribute is set through a handle that was opened by them.
+    """
+    found = {m.path: m for _, m in open_raw(group).members(max_depth=None, use_consolidated_for_children=False)}
+    for path, old in sorted(found.items()):
+        if isinstance(old, zarr.Group) and old.metadata.consolidated_metadata is not None and found.get(path) is old:
+            found = {p: m for p, m in found.items() if not p.startswith(f"{path}/")}
+            found |= {m.path: m for m in members_of(old)}
+    return [*found.values()]
+
+
 def mask_of(replica: zarr.Group, name: str, kind: str = "ok") -> zarr.Array | None:
     """Return the mask `NAME_KIND` of a variable, or None if there is none; raise if it is lost."""
     path = f"{name}_{kind}"
@@ -554,7 +568,7 @@ def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
     """
     bad, members = {}, []
     if isinstance(node, zarr.Group):
-        members = [m for _, m in node.members(max_depth=None)]
+        members = members_of(node)
         known = {m.basename for m in members if m.path.rpartition("/")[0] == node.path}
         bad |= dict.fromkeys(sync(folders_in(node, known)), "files without a zarr.json")
     found = sorted((m for m in [node, *members] if isinstance(m, zarr.Array)), key=lambda a: a.path)
