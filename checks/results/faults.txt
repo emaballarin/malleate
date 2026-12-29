@@ -1,4 +1,4 @@
-233 faults, each in a fresh copy. 232 in one run on 93125f9, 29/12/2026 06:48; the five marked * on the commit after it, once tests were sharpened
+244 faults, each in a fresh copy: 243 in one run on 928c4dc, 29/12/2026 07:12; the one marked * on the commit after it, once a test was put right
   caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  review 1: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
@@ -182,6 +182,7 @@
   caught  cut: empty group kept: test_a_group_without_a_step_in_a_piece_is_left_out
   caught  derive: output reused in the check: test_functions_may_reuse_their_output
   caught  derive: last block unchecked: test_mixed_steps_show_in_small_channels_and_late[after a rest]
+  caught  derive: tolerance of the largest channel: test_mixed_steps_show_in_small_channels_and_late[beside one that varies much]
   caught  derive: infinity taken for a gap: test_infinity_is_never_a_gap
   caught  derive: blocks of one step: test_functions_that_mix_steps_are_refused[1-centre]
   caught  derive: new group without a clock: test_new_groups_get_the_clock_and_the_list
@@ -216,19 +217,29 @@
   caught  derive: tolerance too wide: test_mixed_steps_show_in_every_precision[FP16 differences]
   caught  derive: rounding refused: test_rounding_is_no_mixing_of_steps
   caught  derive: tolerance summed in FP16: test_mixed_steps_show_in_every_precision[FP16 sum]
+  caught  derive: old listing believed: test_other_handles_lose_nothing
   caught  derive: loss forgotten after a failure: test_the_list_follows_what_became_of_a_variable
   caught  derive: mask of an earlier try still listed: test_the_list_follows_what_became_of_a_variable
+  caught  derive: unfinished array still listed: test_the_list_follows_what_became_of_a_variable
   caught  derive: attributes of an older handle written: test_notes_through_a_fresh_handle_survive_a_derivation
   caught  pack: run of a piece forgotten: test_families_survive_a_pack
-  caught  store: stale listing inside a replica believed: test_other_handles_lose_nothing
   caught  CF: marker lost in unpacking: test_a_marker_is_compared_as_the_file_holds_it[missing_value]
   caught  CF: marker cut to fewer bits: test_a_marker_of_another_dtype_marks_nothing_else
-  caught  CF: scale in 16 bits overflows: test_packing_in_whole_numbers_and_capitals
+  caught  CF: marker with the other sign: test_markers_count_before_anything_is_converted[x6-attrs6-values6]
+  caught  CF: scale in 16 bits overflows: test_a_packed_time_axis_is_unpacked
   caught  view: lost mask: test_a_view_misses_a_lost_mask
   caught  trajectory: ions refused: test_ions_need_no_bonds
   caught  trajectory: small start passed over: test_a_small_start_is_kept_in_a_long_run
-* caught  derive: tolerance of the largest channel: test_mixed_steps_show_in_small_channels_and_late[beside one that varies much]
-* caught  derive: old listing believed: test_other_handles_lose_nothing
-* caught  derive: unfinished array still listed: test_the_list_follows_what_became_of_a_variable
-* caught  CF: marker with the other sign: test_markers_count_before_anything_is_converted[x5-attrs5-values5]
-* caught  CF: sign of a marker ignored: test_a_marker_of_another_dtype_marks_nothing_else
+  caught  CF: sign of a marker ignored: test_a_marker_of_another_dtype_marks_nothing_else
+  caught  derive: sums that cancel refused: test_rounding_is_no_mixing_of_steps
+  caught  derive: size of an input excuses mixing: test_a_large_input_does_not_excuse_mixing[time since the block began]
+  caught  derive: loss unknown to an older handle: test_older_handles_know_of_no_loss
+  caught  derive: stale listing of the group: test_a_failure_leaves_nothing_in_a_group_with_an_old_listing
+  caught  cut: replica that is a store of its own has no name: test_pieces_of_a_replica_opened_by_itself_know_its_name
+  caught  verify: attributes of an older handle: test_older_handles_know_of_no_loss
+  caught  view: lost mask, older handle: test_a_view_through_an_old_listing_misses_a_lost_mask
+  caught  CF: attribute called dtype: test_an_attribute_may_be_called_dtype
+  caught  CF: marker of complex data: test_markers_count_before_anything_is_converted[x5-attrs5-values5]
+  caught  CF: scale of a time axis overflows: test_a_packed_time_axis_is_unpacked
+  caught  trajectory: laps beside a start: test_a_small_start_is_kept_in_a_long_run
+* caught  store: stale listing inside a replica believed: test_other_handles_lose_nothing

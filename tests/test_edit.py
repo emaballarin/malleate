@@ -453,10 +453,10 @@ def test_other_handles_lose_nothing(tmp_path: Path) -> None:
     derive(new, "fast/a", lambda x: 2 * x, ["fast/pos"])
     new.attrs["quality"] = "bad: sensor 3 loose"
     derive(old, "fast/b", lambda x: 2 * x, ["fast/pos"])
-    old.attrs["seen"] = True
+    twice = derive(old, "fast/of_a", lambda x: 2 * x, ["fast/a"])  # which the old listing does not hold
+    old.attrs["seen"] = True  # and Zarr writes the old listing into the replica
     now = open_raw(tmp_path / "raw")["run"]
     assert {"fast/a", "fast/a_ok", "fast/b", "fast/b_ok"} <= {*now.attrs["arrays"]}
-    twice = derive(old, "fast/of_a", lambda x: 2 * x, ["fast/a"])  # which the old listing does not hold
     np.testing.assert_array_equal(twice[:], 4 * now["fast/pos"][:])
     assert verify(now) == verify(zarr.open_group(tmp_path / "raw")) == {}
     cut(old, tmp_path / "new", {"copy": (0, None)})
