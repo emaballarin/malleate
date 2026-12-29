@@ -141,7 +141,7 @@ def test_families_are_never_divided() -> None:
     def draw(seed: int, order: list[str]) -> Splits:
         """Draw 4 families for eval and 2 for test."""
         rng = np.random.default_rng(seed)
-        return draw_splits(order, rng, eval=0.2, test=0.1, family=lambda name: name.split("-")[0])
+        return draw_splits(order, rng, eval=0.18, test=0.12, family=lambda name: name.split("-")[0])
 
     found = draw(0, names)
     parts = found.train, found.eval, found.test

@@ -72,7 +72,8 @@ def test_frames_are_those_of_the_run(tmp_path: Path) -> None:
         run.step(1)
     x, energy = np.array(x), np.array(energy)
     particles, energies = replica["particles"], replica["energies"]
-    assert (particles.attrs["every"], particles.attrs["offset"]) == (2, 0)
+    assert particles.attrs.asdict() == energies.attrs.asdict() == {"every": 2, "offset": 0}
+    assert energies["potential"].attrs["units"] == energies["kinetic"].attrs["units"] == "kJ/mol"
     np.testing.assert_array_equal(particles["positions"][:], x[::10].astype("f4"))
     np.testing.assert_array_equal(particles["velocities"][:], np.array(v)[::10].astype("f4"))
     np.testing.assert_array_equal(particles["forces"][:], np.array(f)[::10].astype("f4"))
@@ -135,6 +136,7 @@ def test_runs_can_go_on_in_another_replica(tmp_path: Path) -> None:
     [
         ({"dt": 0.02}, {"every": 15}, "is not a step of"),
         ({"dt": 0.02, "t0": 1.0}, {"every": 10}, "is not a step of"),
+        ({"dt": 0.02, "t0": -0.2}, {"every": 10}, "pass that as `t0`"),
         ({"dt": 0.02}, {"every": 10, "atoms": [3, 1]}, "increasing order"),
         ({"dt": 0.02}, {"every": 10, "atoms": [3, 4]}, "increasing order"),
         ({"dt": 0.02}, {"every": 10, "frames": 1}, "at least 2 frames"),
@@ -178,3 +180,27 @@ def test_a_change_of_step_size_is_noticed(tmp_path: Path) -> None:
         new_replica(tmp_path / "raw", "a", dt=10 * STEP, dt_unit="ps") as replica,
     ):
         openmm_to_raw(run, replica, frames=9, every=10)
+
+
+def test_long_runs_outlast_the_rounding_of_their_clock(tmp_path: Path) -> None:
+    """OpenMM adds its step up, and after 400,000 of them is some 1e-9 ps off: that is no change of step size."""
+    system, topology = mm.System(), app.Topology()
+    system.addParticle(1.0)
+    topology.addAtom("X", None, topology.addResidue("X", topology.addChain()))
+    run = app.Simulation(topology, system, mm.VerletIntegrator(0.002), mm.Platform.getPlatform("Reference"))
+    run.context.setPositions([[0, 0, 0]])
+    for part in range(2):  # the second goes on from the clock of the first, and names its time in round numbers
+        with new_replica(tmp_path / "raw", f"{part}", dt=100, dt_unit="ps", t0=500.0 * part) as replica:
+            openmm_to_raw(run, replica, frames=5, every=50_000)
+        run.step(50_000)
+    assert run.context.getTime()._value != run.currentStep * 0.002
+    assert replica["particles"].attrs.asdict() == {"every": 1, "offset": 0}
+
+
+def test_a_leapfrog_inside_a_compound_is_one(tmp_path: Path) -> None:
+    """Its velocities lag as well."""
+    compound = mm.CompoundIntegrator()
+    compound.addIntegrator(mm.VerletIntegrator(STEP))
+    with new_replica(tmp_path / "raw", "a", dt=0.02, dt_unit="ps") as replica:
+        openmm_to_raw(chains(periodic=False, integrator=compound), replica, frames=2, every=10, velocities=True)
+    assert replica["particles/velocities"].attrs["behind"] == STEP / 2

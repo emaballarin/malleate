@@ -8,11 +8,13 @@ seals, so damage is not passed on, and both note what they started from.
 import hashlib
 import json
 import math
+import operator
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import ExitStack
+from itertools import accumulate
 from itertools import pairwise
 
 import numpy as np
@@ -31,7 +33,8 @@ from .rawstore import shard_cuts
 from .windowpack import check
 from .windowpack import EXACT
 
-ALIKE = 1e-4  # of the largest value: how closely a block and its half must agree
+ALIKE = 1e-3  # of what a channel varies: how closely a block and its half must agree
+ROUNDING = 256  # units in the last place of its largest value, on top
 OWN = {"complete", "arrays"}  # attributes that every replica gets for itself
 OF_THE_WHOLE = {"absent_rows"}  # attributes of a group that are false of a part of it
 
@@ -56,7 +59,10 @@ def is_series(array: zarr.Array) -> bool:
 
 def clock_of(group: zarr.Group) -> tuple[int, int]:
     """Return the `every` and `offset` of a group."""
-    return int(group.attrs.get("every", 1)), int(group.attrs.get("offset", 0))
+    every, offset = group.attrs.get("every", 1), group.attrs.get("offset", 0)
+    if not (isinstance(every, int) and isinstance(offset, int) and every > 0 and offset >= 0):
+        raise ValueError(f"{group.path}: every={every} and offset={offset} must be whole numbers of steps")
+    return every, offset
 
 
 def cut(
@@ -72,14 +78,16 @@ def cut(
     `pieces` maps new names to `(start, stop)` in base steps; `None` is the end. A piece
     keeps the times of its steps, through `t0`, and packs with the settings that suit the
     whole, which is why `start` must be a multiple of every group's `every`. Arrays that
-    do not change in time are copied into each piece. `(0, None)` is a copy: same seals,
-    same pack. `portable` writes codecs that other Zarr libraries read.
+    do not change in time are copied into each piece, and a group without a step in it is
+    left out. `(0, None)` is a copy: same seals, same pack. `portable` writes codecs that
+    other Zarr libraries read. `cut_from` notes the origin, unless a copy keeps its name.
 
     Pieces of one run are not independent. Leave steps out between two that go to
-    different splits: several times the longest correlation time.
+    different splits: several times the longest correlation time. See `families`.
     """
     if not replica.attrs.get("complete"):
         raise ValueError(f"{replica.path} is unfinished")
+    check_dimensions(replica)
     # each array with its clock, or None if it does not change in time
     clocks = [(a, clock_of(parent_of(replica, a)) if is_series(a) else None) for a in arrays(replica)]
     series = [(a.shape[0], *clock) for a, clock in clocks if clock]
@@ -89,7 +97,7 @@ def cut(
     common = math.lcm(*(every for _, every, _ in series))
     spans = {}
     for name, (start, stop) in pieces.items():
-        stop = length if stop is None else stop
+        start, stop = operator.index(start), length if stop is None else operator.index(stop)
         if not 0 <= start < stop <= length:
             raise ValueError(f"{name}: steps {start} to {stop} are not within the {length} of {replica.path}")
         if start % common:
@@ -99,7 +107,8 @@ def cut(
         spans[name] = start, stop
 
     groups = {path_in(replica, g): g for _, g in replica.members(max_depth=None) if isinstance(g, zarr.Group)}
-    origin = {"replica": replica.basename, "fingerprint": fingerprint(replica)}
+    run = replica.attrs.get("cut_from", {}).get("run", replica.basename)
+    origin = {"replica": replica.basename, "run": run, "fingerprint": fingerprint(replica)}
     step = {k: replica.attrs[k] for k in ("dt", "dt_unit")}
     with ExitStack() as stack:
         targets = {}
@@ -107,12 +116,29 @@ def cut(
             piece = stack.enter_context(new_replica(raw, name, replace_unfinished=replace_unfinished, **step))
             whole = (start, stop) == (0, length)
             notes = notes_of_piece(replica, start, whole=whole)
-            piece.update_attributes(notes if whole else notes | {"cut_from": origin | {"steps": [start, stop]}})
+            if "t0" in notes or start:
+                notes["t0"] = notes.get("t0", 0.0) + start * notes["dt"]
+            if not whole or name != replica.basename:
+                notes["cut_from"] = origin | {"steps": [start, stop]}
+            piece.update_attributes(notes)
             for path, group in groups.items():
-                piece.require_group(path).update_attributes(notes_of_piece(group, start, whole=whole))
+                held = [
+                    rows_within(a, clock, start, stop) for a, clock in clocks if a.path.startswith(f"{group.path}/")
+                ]
+                if not held or any(lo < hi for lo, hi in held):
+                    piece.require_group(path).update_attributes(notes_of_piece(group, start, whole=whole))
             targets[name] = piece
         for array, clock in clocks:
             copy_array(array, clock, targets, spans, path_in(replica, array), portable=portable)
+
+
+def families(root: zarr.Group) -> Callable[[str], str]:
+    """Tell which run each replica of a store comes from, for `draw_splits`.
+
+    Pieces, and pieces of pieces, belong to the run that they were cut from, and so does the
+    run itself.
+    """
+    return {name: g.attrs.get("cut_from", {}).get("run", name) for name, g in root.groups()}.__getitem__
 
 
 def path_in(replica: zarr.Group, node: zarr.Group | zarr.Array) -> str:
@@ -129,12 +155,19 @@ def parent_of(replica: zarr.Group, array: zarr.Array) -> zarr.Group:
 def notes_of_piece(node: zarr.Group, start: int, *, whole: bool) -> dict[str, object]:
     """Return the attributes that a replica, or a group, hands to a piece starting at a step."""
     notes = {k: v for k, v in node.attrs.asdict().items() if k not in OWN and (whole or k not in OF_THE_WHOLE)}
-    if start and "dt" in notes:
-        notes["t0"] = notes.get("t0", 0.0) + start * notes["dt"]
     if "offset" in notes:
         every, offset = clock_of(node)
         notes["offset"] = offset - start if offset >= start else offset % every
     return notes
+
+
+def rows_within(array: zarr.Array, clock: tuple[int, int] | None, start: int, stop: int) -> tuple[int, int]:
+    """Return the first row of an array from step `start` on, and that from `stop` on."""
+    if clock is None:
+        return 0, array.shape[0]
+    every, offset = clock
+    lo, hi = (min(max(0, -((offset - step) // every)), array.shape[0]) for step in (start, stop))
+    return lo, hi
 
 
 def copy_array(
@@ -149,15 +182,7 @@ def copy_array(
     """Copy the rows of one array that fall in each span, in one pass checked by its seal."""
     parent, _, leaf = path.rpartition("/")
     notes = {k: v for k, v in array.attrs.asdict().items() if k != "sha256"}
-    rows = {}
-    for name, (start, stop) in spans.items():
-        lo, hi = 0, array.shape[0]
-        if clock is not None:
-            every, offset = clock
-            lo, hi = (min(max(0, -((offset - step) // every)), hi) for step in (start, stop))
-        if lo == hi:
-            raise ValueError(f"{name}: no step of {array.path} falls in it")
-        rows[name] = lo, hi
+    rows = {name: rows_within(array, clock, *span) for name, span in spans.items()}
     writers = {}
     cuts = shard_cuts(array)
     for (a, b), block in zip(pairwise(cuts), read_blocks(array, cuts), strict=True):
@@ -187,55 +212,67 @@ def derive(
 
     `function` gets one array per input, time first, and returns one with as many steps.
     It sees a block of steps at a time, so each step may depend on that step only; the
-    first block is checked for it. Its result is stored in the dtype it has. Units,
-    `reduce` and the like go in `attributes`, and what it was computed from is noted.
+    first and the last block are checked for it. Its result is stored in the dtype it has.
+    Units, `reduce` and the like go in `attributes`, and what it was computed from is noted.
 
     Missing readings reach `function` as NaN. In floating-point results, NaN marks a gap,
     allowed only at steps where a reading is missing. Other results are gaps at every such
-    step, because a comparison with NaN is false and would pass for a reading.
+    step, because a comparison with NaN is false and would pass for a reading. Beware of
+    comparisons inside a floating-point result, such as a fraction of contacts.
     """
     parent, _, leaf = name.rpartition("/")
     if not parent or not leaf:
         raise ValueError(f"{name!r}: name a group and a variable in it")
     clear_unfinished(replica, name, replace_unfinished=replace_unfinished)
     clock, steps = shared_clock(replica, inputs)
-    created = parent not in replica
-    group = replica.require_group(parent)
-    if created:
-        group.update_attributes(clock)
-    elif clock_of(group) != tuple(clock.values()):
+    created = next((p for p in accumulate(parent.split("/"), "{}/{}".format) if p not in replica), None)
+    group = replica[parent] if created is None else replica.create_group(parent, attributes=clock)
+    if clock_of(group) != tuple(clock.values()):
         raise ValueError(f"{name}: {parent} runs on another clock than {list(inputs)}, name another group")
 
     origin = {"derived_from": {v: seal_of(replica[v]) for v in inputs}}
     try:
-        writer = None
+        writer, seen = None, 0
         for blocks, whole in read_together(replica, inputs, steps):
-            half = len(whole) // 2  # before the function sees the block, which it may change
-            alone = np.asarray(function(*(b[half:].copy() for b in blocks))) if writer is None else None
-            y = np.asarray(function(*blocks))
+            seen, half, alone = seen + len(whole), len(whole) // 2, None
+            if writer is None or seen == steps:  # before the function sees the block, which it may change
+                alone = np.array(function(*(b[half:].copy() for b in blocks)))
+            y = np.array(function(*blocks))  # a copy: it may hand out the same memory again
             if y.shape[:1] != whole.shape:
                 raise ValueError(f"{name}: the function returned shape {y.shape} for {len(whole)} steps")
-            if writer is None:
+            if alone is not None:
                 check_steps_alone(name, alone, y[half:])
+            if writer is None:
                 same = y.shape[1:] == blocks[0].shape[1:]
                 names = dimensions or (replica[inputs[0]].metadata.dimension_names if same else None)
                 writer = SeriesWriter(group, leaf, (steps, *y.shape[1:]), y.dtype, attributes | origin, names)
                 check_dimensions(group)
             wide = whole.reshape(whole.shape + (1,) * (y.ndim - 1))
-            ok = np.broadcast_to(wide, y.shape) if y.dtype.kind not in "fc" else np.isfinite(y) | wide
+            ok = np.broadcast_to(wide, y.shape) if y.dtype.kind not in "fc" else ~np.isnan(y) | wide
             writer.append(y, None if whole.all() else ok)
-        array = writer.close()
+        list_arrays(replica, add=[name] + [f"{name}_ok"] * (writer.mask is not None))  # before they are sealed
+        return writer.close()
     except BaseException:
         for leftover in (leaf, f"{leaf}_ok"):
             if leftover in group:
                 del group[leftover]
-        if created:
-            del replica[parent]
+        if created is not None:
+            del replica[created]
+        list_arrays(replica, remove=[name, f"{name}_ok"])
         raise
-    if "arrays" in replica.attrs:  # finished: `verify` should miss the new ones too
-        new = {name, f"{name}_ok"} & {path_in(replica, a) for a in arrays(replica)}
-        replica.update_attributes({"arrays": sorted({*replica.attrs["arrays"], *new})})
-    return array
+
+
+def list_arrays(replica: zarr.Group, add: Sequence[str] = (), remove: Sequence[str] = ()) -> None:
+    """Keep the list of what a finished replica holds, by which `verify` misses what is gone.
+
+    It is read again first: another handle may have changed it since this one was opened.
+    """
+    now = zarr.open_group(replica.store, path=replica.path, mode="r+", use_consolidated=False)
+    if "arrays" in now.attrs:
+        held = sorted({*now.attrs["arrays"], *add} - {*remove})
+        if held != now.attrs["arrays"]:
+            now.update_attributes({"arrays": held})
+            replica.attrs["arrays"] = held
 
 
 def clear_unfinished(replica: zarr.Group, name: str, *, replace_unfinished: bool) -> None:
@@ -290,11 +327,16 @@ def check_steps_alone(name: str, alone: np.ndarray, y: np.ndarray) -> None:
     """Refuse a function whose steps depend on their neighbours: its result would depend on the blocks.
 
     `alone` is the result for the second half of a block, and `y` that half of the result.
+    They may differ by rounding, and by a small part of what each channel varies.
     """
     if alone.shape != y.shape or y.dtype.kind not in "fc":
         same = np.array_equal(alone, y)
     else:
-        scale = np.abs(y).max(where=np.isfinite(y), initial=0)
-        same = np.allclose(alone, y, rtol=0, atol=ALIKE * scale, equal_nan=True)
+        some = np.isfinite(y)
+        middle = np.where(some, y, 0).sum(0) / np.maximum(some.sum(0), 1)
+        spread = np.abs(np.where(some, y - middle, 0)).max(0, initial=0)
+        largest = np.abs(np.where(some, y, 0)).max(0, initial=0)
+        allowed = ALIKE * spread + ROUNDING * np.finfo(y.dtype).eps * largest
+        same = np.array_equal(some, np.isfinite(alone)) and (np.abs(np.where(some, alone - y, 0)) <= allowed).all()
     if not same:
         raise ValueError(f"{name}: steps depend on their neighbours, so the result would depend on how it is read")

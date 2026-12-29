@@ -1,5 +1,6 @@
 """Record a simulator, a robot or an environment step by step, from Python."""
 
+import operator
 from collections.abc import Mapping
 from types import TracebackType
 from typing import Self
@@ -42,6 +43,9 @@ class Recorder:
         attributes: Mapping[str, Mapping[str, object]] | None = None,
     ) -> None:
         """Create the group; `every` and `offset` are in base steps of the replica."""
+        every, offset = operator.index(every), operator.index(offset)
+        if every < 1 or offset < 0:
+            raise ValueError(f"{group}: every={every} and offset={offset} are no steps to read at")
         self.group = replica.create_group(group, attributes={"every": every, "offset": offset})
         self.steps, self.attributes = steps, attributes or {}
         self.kinds: dict[str, tuple[np.dtype, tuple[int, ...]]] = {}
@@ -57,14 +61,18 @@ class Recorder:
             if unknown := set(self.attributes) - set(kinds):
                 raise ValueError(f"{self.group.path}: attributes for {sorted(unknown)}, which are not recorded")
             self.kinds, self.kept = kinds, {name: [] for name in kinds}
-            if self.steps is not None:
-                self.writers = {name: self.writer(name, self.steps) for name in kinds}
         if kinds != self.kinds:
             changed = {k: (self.kinds.get(k), kinds.get(k)) for k in {*kinds, *self.kinds}}
             changed = {k: v for k, v in changed.items() if v[0] != v[1]}
             raise ValueError(f"{self.group.path}: step {self.count} differs from the first one: {changed}")
         for name, x in found.items():
-            if self.writers:
+            if x.dtype.kind not in "fciub" or not x.size:
+                raise ValueError(f"{self.group.path}/{name}: cannot store {x.dtype} of shape {x.shape}")
+            if not np.isfinite(x).all():
+                raise ValueError(f"{self.group.path}/{name}: not finite at step {self.count}: diverged run?")
+            if self.steps is not None:
+                if name not in self.writers:
+                    self.writers[name] = self.writer(name, self.steps)
                 self.writers[name].append(x[None])
             else:
                 self.kept[name].append(x)

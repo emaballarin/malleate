@@ -56,9 +56,13 @@ def openmm_to_raw(
     if len(chosen) == 0 or (np.diff(chosen) < 1).any() or chosen[0] < 0 or chosen[-1] >= system.getNumParticles():
         raise ValueError("atoms must be distinct indices in increasing order")
     step = simulation.integrator.getStepSize().value_in_unit(unit.picosecond)
-    start = context.getState().getTime().value_in_unit(unit.picosecond)
-    times = start + every * step * np.arange(frames)
-    clock = place_on_clock(replica, times, "ps", 1e-6 * step)
+    state = context.getState()
+    before, done = state.getTime().value_in_unit(unit.picosecond), state.getStepCount()
+    # OpenMM adds the step to its clock over and over, and the rounding of that adds up
+    start = done * step if abs(before - done * step) <= 1e-6 * step + done * np.spacing(before) else before
+    clock = place_on_clock(replica, start + every * step * np.arange(frames), "ps", 1e-6 * step)
+    if clock["offset"]:
+        raise ValueError(f"{replica.path}: the simulation is at {start:.10g} ps, pass that as `t0`")
 
     write_topology(replica, simulation, chosen)
     group = replica.create_group("particles", attributes=clock)
@@ -82,8 +86,10 @@ def openmm_to_raw(
             simulation.step(every)
         state = context.getState(**wanted)
         now = state.getTime().value_in_unit(unit.picosecond)
-        if abs(now - times[n]) > 1e-6 * step + 1e-12 * abs(now):
-            raise ValueError(f"frame {n} is at {now} ps, not {times[n]}: does the step size change?")
+        due = before + every * step * (n > 0)
+        if abs(now - due) > 1e-6 * step + every * np.spacing(now):
+            raise ValueError(f"frame {n} is at {now} ps, not {due}: does the step size change?")
+        before = now
         for k, writer in writers.items():
             x = getattr(state, f"get{k.title()}")(asNumpy=True).value_in_unit(UNITS[k][1])
             with np.errstate(over="ignore"):  # a diverged run: the writer refuses it
@@ -99,6 +105,8 @@ def openmm_to_raw(
 
 def is_leapfrog(integrator: openmm.Integrator) -> bool:
     """Tell integrators whose velocities lag half a step behind the positions."""
+    if isinstance(integrator, openmm.CompoundIntegrator):
+        integrator = integrator.getIntegrator(integrator.getCurrentIntegrator())
     return isinstance(
         integrator,
         openmm.VerletIntegrator

@@ -564,7 +564,7 @@ def archive(raw: str | Path, target: str | Path) -> Path:
     are. The file is read back and compared with the seals before it gets its name.
     """
     raw, target = Path(raw), Path(target)
-    zarr.open_group(raw, mode="r")  # raises if there is none
+    root = open_raw(raw)
     if target.suffix != ".zip":
         raise ValueError(f"{target} must end in .zip")
     if target.exists():
@@ -572,20 +572,28 @@ def archive(raw: str | Path, target: str | Path) -> Path:
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".zip-") as folder:
         draft = Path(folder) / target.name
         with zipfile.ZipFile(draft, "w", zipfile.ZIP_STORED) as z:
-            for path in sorted(p for p in raw.rglob("*") if p.is_file()):
+            for path in sorted(p for p in raw.rglob("*", recurse_symlinks=True) if p.is_file()):
                 z.write(path, path.relative_to(raw))
-        if bad := verify(open_raw(draft)):
+        copy = open_raw(draft)
+        if bad := verify(copy):
             raise ValueError(f"{raw}: damaged, not archived: {bad}")
+        if lost := {a.path for a in arrays(root)} ^ {a.path for a in arrays(copy)}:
+            raise ValueError(f"{raw}: not archived as it is: {lost}")
         os.link(draft, target)
     return target
 
 
 def open_raw(raw: StoreLike | zarr.Group, mode: Literal["r", "a"] = "r") -> zarr.Group:
-    """Open a store by path, URL, or the name of a .zip file written by `archive`."""
+    """Open a store by path, URL, or the name of a .zip file written by `archive`.
+
+    Consolidated metadata is passed over: it does not know of replicas written since.
+    """
     if isinstance(raw, zarr.Group):
-        return raw
+        if raw.metadata.consolidated_metadata is None:
+            return raw
+        return zarr.open_group(raw.store, path=raw.path, mode="r" if raw.read_only else "r+", use_consolidated=False)
     if isinstance(raw, str | Path) and str(raw).endswith(".zip"):
         if mode != "r":
             raise ValueError(f"{raw}: an archive cannot be added to")
         raw = ZipStore(raw, mode="r")
-    return zarr.open_group(raw, mode=mode)
+    return zarr.open_group(raw, mode=mode, use_consolidated=False)

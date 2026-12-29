@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 import zarr
 
+from malleate.configs import draw_splits
 from malleate.edit import cut
 from malleate.edit import derive
+from malleate.edit import families
 from malleate.edit import fingerprint
 from malleate.rawstore import arrays
 from malleate.rawstore import new_replica
@@ -28,10 +30,13 @@ def with_gaps(rng: np.random.Generator, shape: tuple[int, ...], part: float) -> 
     return np.where(ok, rng.normal(size=shape), np.nan).astype("f4"), ok
 
 
-def make(raw: Path | zarr.Group, seed: int, *, late: int = 0, gaps: float = 0.1, steps: int = 203) -> zarr.Group:
+def make(
+    raw: Path | zarr.Group, seed: int, *, late: int = 0, gaps: float = 0.1, steps: int = 203, t0: float | None = 7.0
+) -> zarr.Group:
     """Write a run with a fast group, one read every 4 steps from step `late`, a file and a static array."""
     rng = np.random.default_rng(seed)
-    with new_replica(raw, "run", dt=0.5, dt_unit="ps", t0=7.0, system="water") as replica:
+    start = {} if t0 is None else {"t0": t0}
+    with new_replica(raw, "run", dt=0.5, dt_unit="ps", system="water", **start) as replica:
         write_bytes(replica.create_group("inputs"), "run.txt", b"as it was")
         write_array(replica.create_group("topology"), "masses", np.arange(5.0), dimensions=("atom",))
         fast = replica.create_group("fast", attributes={"absent_rows": 3})
@@ -62,9 +67,10 @@ def small_shards(monkeypatch) -> None:
 def test_a_piece_packs_as_its_parent(tmp_path: Path, seed: int) -> None:
     """The windows of a piece are those of the whole that lie in it, at the same times."""
     rng = np.random.default_rng(100 + seed)
-    every, late = int(rng.choice([4, 8])), int(rng.choice([0, 4, 24]))
+    every, late = int(rng.choice([4, 8])), int(rng.choice([0, 3, 4, 26]))
     average = int(rng.choice([1, 4, every]))
-    replica = make(tmp_path / "raw", seed, late=late, gaps=float(rng.choice([0, 0.1])))
+    t0 = 7.0 if seed % 2 else None
+    replica = make(tmp_path / "raw", seed, late=late, gaps=float(rng.choice([0, 0.1])), t0=t0)
     start = every * int(rng.integers(0, 12))
     stop = start + late + int(rng.integers(60, 90))
     cut(replica, tmp_path / "raw", {"other": (0, 80), "piece": (start, stop)})
@@ -80,8 +86,13 @@ def test_a_piece_packs_as_its_parent(tmp_path: Path, seed: int) -> None:
         if a.ok is not None:
             np.testing.assert_array_equal(b.ok[name], a.ok[name][inside])
     piece = zarr.open_group(tmp_path / "raw", mode="r")["piece"]
-    assert piece.attrs["t0"] == 7.0 + start * 0.5
-    assert piece.attrs["cut_from"] == {"replica": "run", "steps": [start, stop], "fingerprint": fingerprint(replica)}
+    assert piece.attrs.get("t0", 0.0) == (t0 or 0.0) + start * 0.5
+    assert piece.attrs["cut_from"] == {
+        "replica": "run",
+        "run": "run",
+        "steps": [start, stop],
+        "fingerprint": fingerprint(replica),
+    }
     assert "absent_rows" not in piece["fast"].attrs
     assert read_file(piece["inputs/run.txt"]) == b"as it was"
 
@@ -127,7 +138,6 @@ def test_damage_to_a_portable_copy_is_seen(tmp_path: Path) -> None:
         ({"a": (0, 8), "b": (2, 50)}, "multiple of 4"),
         ({"a": (0, 8), "b": (8, 8)}, "not within"),
         ({"a": (0, 8), "b": (0, 204)}, "not within"),
-        ({"a": (0, 40), "b": (0, 20)}, "no step of run/slow/aux"),
         ({"a": (0, 40), "run": (0, 40)}, "already in the store"),
     ],
 )
@@ -278,3 +288,96 @@ def test_functions_may_change_their_input(tmp_path: Path) -> None:
 
     derive(replica, "fast/double", double, ["fast/pos"])
     np.testing.assert_array_equal(replica["fast/double"][:], 2 * replica["fast/pos"][:])
+
+
+def test_arrays_at_the_top_masks_with_fewer_axes_and_pieces_of_pieces(tmp_path: Path) -> None:
+    """All keep their rows, and a piece of a piece knows the run it comes from."""
+    x = np.arange(120.0).reshape(20, 2, 3)
+    ok = np.arange(40).reshape(20, 2) % 7 > 0
+    with new_replica(tmp_path / "raw", "run", dt=1, dt_unit="s") as replica:
+        write_array(replica, "x", np.where(ok[..., None], x, np.nan))
+        write_array(replica, "x_ok", ok)
+    root = zarr.open_group(tmp_path / "raw")
+    cut(replica, root, {"p": (4, 18)})
+    cut(root["p"], root, {"pp": (2, 9)})
+    np.testing.assert_array_equal(root["pp/x_ok"][:], ok[6:13])
+    np.testing.assert_array_equal(root["pp/x"][:], replica["x"][6:13])
+    assert root["pp"].attrs["t0"] == 6 and root["pp"].attrs["cut_from"]["run"] == "run"
+
+
+def test_a_group_without_a_step_in_a_piece_is_left_out(tmp_path: Path) -> None:
+    """The last state of an episode, in a group of its own, belongs to its last piece only."""
+    with new_replica(tmp_path / "raw", "run", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("steps"), "x", np.arange(10.0))
+        write_array(replica.create_group("last", attributes={"offset": 10}), "x", np.array([99.0]))
+    cut(replica, tmp_path / "raw", {"a": (0, 6), "b": (np.int64(6), None)})
+    root = zarr.open_group(tmp_path / "raw")
+    assert "last" not in root["a"] and root["b/last/x"][:].tolist() == [99] and root["b/last"].attrs["offset"] == 4
+    assert verify(root) == {}
+
+
+def test_no_split_divides_a_run_from_its_pieces(tmp_path: Path) -> None:
+    """In a store that holds runs, pieces and copies, those with steps in common stay together."""
+    raw = zarr.open_group(tmp_path / "raw", mode="a")
+    for k in range(8):
+        with new_replica(raw, f"r{k}", dt=1, dt_unit="s") as replica:
+            write_array(replica, "x", np.arange(9.0))
+        cut(replica, raw, {f"r{k}-a": (0, 6), f"other{k}": (3, None), f"copy{k}": (0, None)})
+        cut(raw[f"r{k}-a"], raw, {f"piece{k}": (1, 3)})
+    for seed in range(20):
+        splits = draw_splits(raw.group_keys(), np.random.default_rng(seed), eval=0.2, test=0.2, family=families(raw))
+        runs = [
+            {name.strip("-abcdefghijklmnopqrstuvwxyz") for name in part}
+            for part in (splits.train, splits.eval, splits.test)
+        ]
+        assert sum(map(len, runs)) == 8 and len(set.union(*runs)) == 8
+
+
+def test_functions_may_reuse_their_output(tmp_path: Path) -> None:
+    """A result in a buffer that the next call overwrites is copied in time."""
+    replica = make(tmp_path / "raw", 8, gaps=0)
+    buffer = np.empty((203, 5, 3), "f4")
+    derive(replica, "fast/y", lambda x: np.multiply(x, 2, out=buffer[: len(x)]), ["fast/pos"])
+    np.testing.assert_array_equal(replica["fast/y"][:], 2 * replica["fast/pos"][:])
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["beside a large channel", "after a rest"])
+def test_mixed_steps_show_in_small_channels_and_late(tmp_path: Path, monkeypatch, late: bool) -> None:
+    """A pressure of 1e5 beside it, or a start at rest, does not hide a mean over time."""
+    monkeypatch.setattr("malleate.edit.BLOCK", 400)
+    x = np.stack([np.full(100, 1e5), np.random.default_rng(0).normal(size=100)], 1)
+    if late:
+        x[:60, 1] = 0
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", x)
+    with pytest.raises(ValueError, match="depend on their neighbours"):
+        derive(replica, "g/y", lambda x: x - [0, 1] * x.mean(0), ["g/x"])
+
+
+@pytest.mark.filterwarnings("ignore:divide by zero:RuntimeWarning")
+def test_infinity_is_never_a_gap(tmp_path: Path) -> None:
+    """1/0 raises also where another channel of the same step is missing."""
+    x, ok = np.array([[1.0, 2], [0, np.nan], [4, 5]]), np.array([[True, True], [True, False], [True, True]])
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", x)
+        write_array(replica["g"], "x_ok", ok)
+    with pytest.raises(ValueError, match="1 readings are not finite, first at step 1"):
+        derive(replica, "g/y", lambda x: 1 / x, ["g/x"])
+
+
+def test_new_groups_get_the_clock_and_the_list(tmp_path: Path) -> None:
+    """A variable in a group of its own runs on the clock of its inputs, and two handles list both of theirs."""
+    make(tmp_path / "raw", 9, late=8)
+    one, two = (zarr.open_group(tmp_path / "raw")["run"] for _ in range(2))
+    derive(one, "new/deep/sum", lambda x: x.sum(1), ["slow/aux"])
+    derive(two, "slow/twice", lambda x: 2 * x, ["slow/aux"])
+    now = zarr.open_group(tmp_path / "raw")["run"]
+    assert now["new/deep"].attrs.asdict() == {"every": 4, "offset": 8}
+    listed = set(now.attrs["arrays"])
+    assert {"new/deep/sum", "new/deep/sum_ok", "slow/twice", "slow/twice_ok"} <= listed
+    del now["slow/twice_ok"]
+    assert verify(now) == {"run/slow/twice_ok": "missing"}
+    before = contents(now)
+    with pytest.raises(ValueError, match="returned shape"):
+        derive(now, "more/deep/y", lambda x: x[1:], ["slow/aux"])
+    assert contents(now) == before and "more" not in now

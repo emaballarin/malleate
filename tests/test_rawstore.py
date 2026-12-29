@@ -12,6 +12,7 @@ from malleate.__main__ import main
 from malleate.rawstore import archive
 from malleate.rawstore import ArrayWriter
 from malleate.rawstore import new_replica
+from malleate.rawstore import open_raw
 from malleate.rawstore import place_on_clock
 from malleate.rawstore import place_with_gaps
 from malleate.rawstore import seal
@@ -346,3 +347,27 @@ def test_units_of_time_are_known_ones(tmp_path: Path) -> None:
         write_array(replica, "x", np.ones(2))
         with pytest.raises(ValueError, match="is not a unit of time"):
             place_on_clock(replica, np.arange(3.0), "s", 0)
+
+
+def test_consolidated_metadata_hides_nothing(tmp_path: Path) -> None:
+    """A replica written after someone consolidated the store is seen, and not replaced for unfinished."""
+    clock = {"dt": 1, "dt_unit": "s"}
+    for name in "ab":
+        with new_replica(tmp_path / "raw", name, **clock) as replica:
+            write_array(replica.create_group("g"), "x", np.ones(3))
+        if name == "a":
+            zarr.consolidate_metadata(tmp_path / "raw")
+    for raw in (tmp_path / "raw", zarr.open_group(tmp_path / "raw", mode="a")):
+        with pytest.raises(FileExistsError, match="already"):
+            new_replica(raw, "b", **clock, replace_unfinished=True).__enter__()
+        assert sorted(open_raw(raw).group_keys()) == ["a", "b"]
+
+
+def test_an_archive_follows_links(tmp_path: Path) -> None:
+    """A replica that lives on another disk is in the archive too."""
+    for name in "ab":
+        with new_replica(tmp_path / "raw", name, dt=1, dt_unit="s") as replica:
+            write_array(replica.create_group("g"), "x", np.ones(3))
+    shutil.move(tmp_path / "raw/b", tmp_path / "elsewhere")
+    (tmp_path / "raw/b").symlink_to(tmp_path / "elsewhere")
+    assert sorted(open_raw(archive(tmp_path / "raw", tmp_path / "raw.zip")).group_keys()) == ["a", "b"]

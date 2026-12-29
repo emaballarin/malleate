@@ -93,3 +93,34 @@ def test_attributes_need_a_variable(tmp_path: Path) -> None:
         Recorder(replica, "g", attributes={"qpso": {"units": "m"}}) as log,
     ):
         log.add(qpos=1.0)
+
+
+def test_a_nan_stops_the_recording_at_once(tmp_path: Path) -> None:
+    """A diverged run does not go on to its end, and what cannot be stored is told at the first step."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica, Recorder(replica, "g") as log:
+        log.add(x=0.0)
+        with pytest.raises(ValueError, match="not finite at step 1"):
+            log.add(x=np.nan)
+    for value in ("text", np.empty(0)):
+        with (
+            pytest.raises(ValueError, match="cannot store"),
+            new_replica(tmp_path / "raw", "b", dt=1, dt_unit="s") as r,
+        ):
+            Recorder(r, "g").add(x=value)
+
+
+@pytest.mark.parametrize("clock", [{"every": 0}, {"every": 2, "offset": -1}])
+def test_a_clock_that_cannot_run_is_refused(tmp_path: Path, clock: dict) -> None:
+    """No later step would notice."""
+    with (
+        pytest.raises(ValueError, match="no steps to read at"),
+        new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as r,
+    ):
+        Recorder(r, "g", **clock)
+
+
+def test_a_late_group_keeps_its_offset(tmp_path: Path) -> None:
+    """The last state of an episode, after 5 actions, is step 5."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as r, Recorder(r, "last", offset=5) as log:
+        log.add(x=1.0)
+    assert r["last"].attrs.asdict() == {"every": 1, "offset": 5}

@@ -17,6 +17,7 @@ from .configs import Splits
 from .configs import to_json
 from .edit import cut
 from .edit import derive
+from .edit import families
 from .edit import fingerprint
 from .rawstore import archive
 from .rawstore import ArrayWriter
@@ -52,6 +53,7 @@ __all__ = [
     "cut",
     "derive",
     "draw_splits",
+    "families",
     "fingerprint",
     "from_json",
     "new_replica",
