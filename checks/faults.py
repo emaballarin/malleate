@@ -954,6 +954,12 @@ FAULTS = [
         "    if False:\n",
         "HDF5: marker that no array holds",
     ),
+    (
+        "cf.py",
+        "    found = {**x.encoding, **x.attrs}\n",
+        "    found = {**x.attrs}\n",
+        "CF: packing of decoded data not noted",
+    ),
 ]
 
 

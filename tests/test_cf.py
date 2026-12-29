@@ -295,6 +295,11 @@ def test_valid_limits_in_either_unit(tmp_path: Path, x, attrs: dict, fine: bool,
             load(data, tmp_path / "raw")
         return
     replica = load(data, tmp_path / "raw")
+    packs = "scale_factor" in attrs or "_Unsigned" in attrs
+    assert {k.removeprefix("packed_") for k in replica["signals/x"].attrs if "valid" in k} == {
+        k for k in attrs if "valid" in k
+    }
+    assert all(k.startswith("packed_") == packs for k in replica["signals/x"].attrs if "valid" in k)
     again = xr.decode_cf(raw_to_xarray(replica, "signals"), decode_times=False)
     assert seals(load(again, tmp_path / "again")) == seals(replica)
 

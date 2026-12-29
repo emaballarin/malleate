@@ -143,12 +143,14 @@ def check_limits(name: Hashable, x: xr.Variable, values: np.ndarray, ok: np.ndar
 
 
 def notes(x: xr.Variable) -> dict[str, object]:
-    """Return the attributes to keep, with how packed values were stored."""
-    packs = any(k in x.attrs for k in PACKING)
-    moved = {k for k in (*PACKING, *LIMITS) if k in x.attrs} if packs else set()
+    """Return the attributes to keep, with how packed values were stored, also if xarray unpacked them."""
+    found = {**x.encoding, **x.attrs}
+    packs = any(k in found for k in PACKING)
+    moved = {k for k in (*PACKING, *LIMITS) if k in found} if packs else set()
     kept = {k: v for k, v in x.attrs.items() if k not in CONSUMED | moved}
-    packed = {f"packed_{k.strip('_')}": x.attrs[k] for k in moved}
-    return plain(kept | packed | ({"packed_dtype": x.dtype.str} if packed else {}))
+    packed = {f"packed_{k.strip('_')}": found[k] for k in moved}
+    dtype = x.dtype if any(k in x.attrs for k in PACKING) else np.dtype(found.get("dtype", x.dtype))
+    return plain(kept | packed | ({"packed_dtype": dtype.str} if packed else {}))
 
 
 def given_mask(

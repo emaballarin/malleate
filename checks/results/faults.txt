@@ -1,4 +1,4 @@
-214 faults, each in a fresh copy
+215 faults, each in a fresh copy (214 in one run on 033e78b, 29/12/2026 06:16; the last, and "signed limits" again, on the commit after it)
   caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  review 1: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
@@ -213,3 +213,4 @@
   caught  HDF5: marker that the dtype cannot hold: test_markers_are_compared_as_the_file_holds_them
   caught  HDF5: marker of booleans: test_a_marker_counts_where_the_dtype_can_hold_it[-999]
   caught  HDF5: marker that no array holds: test_markers_are_compared_as_the_file_holds_them
+  caught  CF: packing of decoded data not noted: test_valid_limits_in_either_unit[x1-attrs1-True-True]
