@@ -10,7 +10,6 @@ A pack is a folder `<out>/<hash>/pack.json` that points at one safetensors file 
 replica in `<out>/files/`. Files are named after their inputs, so packs share them.
 """
 
-import argparse
 import hashlib
 import json
 import math
@@ -30,6 +29,7 @@ import zarr
 from zarr.storage import StoreLike
 
 from .rawstore import new_replica
+from .rawstore import open_raw
 from .rawstore import read_blocks
 from .rawstore import seal_of
 from .rawstore import write_array
@@ -338,7 +338,7 @@ def build_pack(
     """
     if not 1 <= average <= every:
         raise ValueError(f"average must be between 1 and every={every}, got {average}")
-    root = raw if isinstance(raw, zarr.Group) else zarr.open_group(raw, mode="r")
+    root = open_raw(raw)
     names = sorted(root.group_keys() if replicas is None else set(replicas))
     if unfinished := [r for r in names if not root[r].attrs.get("complete")]:
         raise ValueError(f"unfinished replicas, exclude or rewrite them: {unfinished}")
@@ -560,11 +560,3 @@ class Windows:
             ok = {v: np.isfinite(a) for v, a in x.items()}
             x = {v: np.where(ok[v], a, a.dtype.type(0)) for v, a in x.items()}
         return Batch(x, ok, replica, self.offset + self.every * start)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Check a pack against its recorded SHA-256, and cache it in memory.")
-    parser.add_argument("pack", type=Path)
-    damaged = verify_pack(parser.parse_args().pack)
-    print(f"damaged: {damaged}" if damaged else "all files match")
-    raise SystemExit(bool(damaged))

@@ -16,7 +16,6 @@ From raw, an .xtc file holds positions, box and time only. It rounds positions t
 nm and times to FP32, and leaves out velocities, forces and every other variable.
 """
 
-import argparse
 import os
 import tempfile
 from pathlib import Path
@@ -28,12 +27,12 @@ from MDAnalysis.lib.formats.libmdaxdr import XTCFile
 from MDAnalysis.transformations import unwrap
 
 from .rawstore import ArrayWriter
-from .rawstore import new_replica
 from .rawstore import PICOSECONDS
 from .rawstore import place_on_clock
 from .rawstore import read_blocks
 from .rawstore import shard_cuts
 from .rawstore import write_array
+from .topology import write_atoms
 
 UNITS = {"positions": "nm", "velocities": "nm/ps", "forces": "kJ/(mol nm)"}
 FAR = 8192  # nm. Beyond, FP32 is too coarse for the 0.001 nm of an .xtc
@@ -61,7 +60,7 @@ def trajectory_to_raw(
     atoms = universe.select_atoms(selection)
     if not len(atoms):
         raise ValueError(f"{trajectory}: no atom matches {selection!r}")
-    write_topology(replica.create_group("topology"), atoms, selection)
+    write_topology(replica, atoms, selection)
     group = replica.create_group("particles")
     times, resolution = clock_of(*write_frames(group, universe, atoms), timestep)
     group.update_attributes(place_on_clock(replica, times, "ps", resolution))
@@ -88,16 +87,16 @@ def inner_bonds(atoms: mda.AtomGroup) -> np.ndarray:
     return np.searchsorted(atoms.indices, bonds[np.isin(bonds, atoms.indices).all(1)])
 
 
-def write_topology(group: zarr.Group, atoms: mda.AtomGroup, selection: str) -> None:
+def write_topology(replica: zarr.Group, atoms: mda.AtomGroup, selection: str) -> None:
     """Write what does not change in time; bonds index the selected atoms."""
-    if len(bonds := inner_bonds(atoms)):
-        write_array(group, "bonds", bonds, dimensions=("bond", "pair"))
-    for name in ("masses", "charges", "resids"):
-        if hasattr(atoms, name):
-            values = np.asarray(getattr(atoms, name))
-            write_array(group, name, values, dimensions=("atom",))
-    names = {"names": atoms.names.tolist(), "resnames": atoms.resnames.tolist()}
-    group.attrs.update(names | {"selection": selection})
+    write_atoms(
+        replica,
+        names=atoms.names.tolist(),
+        resnames=atoms.resnames.tolist(),
+        selection=selection,
+        bonds=inner_bonds(atoms),
+        per_atom={k: getattr(atoms, k) for k in ("masses", "charges", "resids") if hasattr(atoms, k)},
+    )
 
 
 def follow(x: np.ndarray, box: np.ndarray, before: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
@@ -242,21 +241,3 @@ def gro(topology: zarr.Group, x: np.ndarray, box: np.ndarray) -> str:
     cell = [float(box[i, j]) for i, j in order]
     lines.append("".join(f"{v:10.5f}" for v in (cell if any(cell[3:]) else cell[:3])))
     return "\n".join(lines) + "\n"
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
-    for name in ("raw", "replica", "topology", "trajectory"):
-        parser.add_argument(name)
-    parser.add_argument("--dt", type=float, required=True, help="step of the replica, ps")
-    parser.add_argument("--selection", default="protein")
-    parser.add_argument("--timestep", type=float, help="MD step, ps, for exact times")
-    args = parser.parse_args()
-    with new_replica(args.raw, args.replica, dt=args.dt, dt_unit="ps") as run:
-        trajectory_to_raw(
-            args.topology,
-            args.trajectory,
-            run,
-            selection=args.selection,
-            timestep=args.timestep,
-        )

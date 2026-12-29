@@ -5,11 +5,14 @@ classes here are a view of it, to query, compare and edit: `parse(render(x)) == 
 """
 
 import re
+from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
 import msgspec
+import numpy as np
 
 
 def squash(key: str) -> str:
@@ -203,6 +206,34 @@ class Splits:
             raise ValueError("no training replicas")
         if twice := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"listed twice: {twice}")
+
+
+def draw_splits(
+    replicas: Iterable[str],
+    rng: np.random.Generator,
+    *,
+    eval: float,
+    test: float,
+    family: Callable[[str], str] = str,
+) -> Splits:
+    """Divide replicas at random, keeping those of one family in one set.
+
+    `eval` and `test` are fractions of the families, and each gets at least one unless it
+    is 0. `family` names what replicas share: the run that pieces were cut from, the
+    molecule, the station. By default each replica stands alone.
+    """
+    families: dict[str, list[str]] = {}
+    for name in sorted(set(replicas)):
+        families.setdefault(family(name), []).append(name)
+    if not (0 <= eval < 1 and 0 <= test < 1 and eval + test < 1):
+        raise ValueError(f"eval={eval} and test={test} must be fractions that leave some for training")
+    sizes = [max(1, round(f * len(families))) if f else 0 for f in (eval, test)]
+    if sum(sizes) >= len(families):
+        raise ValueError(f"{len(families)} families do not fill the three sets")
+    order = [[*families.values()][i] for i in rng.permutation(len(families))]
+    parts = order[: sizes[0]], order[sizes[0] : sum(sizes)], order[sum(sizes) :]
+    chosen = [tuple(sorted(name for names in part for name in names)) for part in parts]
+    return Splits(train=chosen[2], eval=chosen[0], test=chosen[1])
 
 
 KINDS = {"mdp": Mdp, "plumed": Plumed, "splits": Splits}

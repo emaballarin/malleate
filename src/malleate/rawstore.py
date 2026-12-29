@@ -5,10 +5,12 @@ be mistaken for data, and records the SHA-256 of the array's contents in its att
 That digest does not depend on chunks, codecs, dates or location, so a copy keeps it.
 """
 
-import argparse
 import hashlib
 import json
 import math
+import os
+import tempfile
+import zipfile
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator
@@ -17,13 +19,16 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from itertools import pairwise
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import zarr
+from zarr.codecs import BloscCodec
 from zarr.codecs import Crc32cCodec
 from zarr.codecs import ZstdCodec
 from zarr.codecs.numcodecs import PCodec
 from zarr.storage import StoreLike
+from zarr.storage import ZipStore
 
 CHUNK, SHARD = 4 << 20, 128 << 20  # uncompressed bytes
 BLOCK = 32 << 20  # bytes of a series read at once
@@ -43,12 +48,19 @@ def layout(shape: tuple[int, ...], dtype: np.dtype) -> dict:
     return {"chunks": (chunk, *shape[1:]), "shards": (shard, *shape[1:])}
 
 
-def recipe(dtype: np.dtype) -> dict:
-    """Return codecs with a checksum, and a fill value that exposes a lost chunk."""
+def recipe(dtype: np.dtype, *, portable: bool = False) -> dict:
+    """Return codecs with a checksum, and a fill value that exposes a lost chunk.
+
+    `portable` keeps to codecs that Zarr libraries other than zarr-python read, for a
+    larger store: byte shuffle and Zstd, as Blosc writes them.
+    """
     fill = {"f": np.nan, "c": np.nan, "b": True}.get(dtype.kind, 0)
     codecs = {"compressors": ZstdCodec(level=3, checksum=True)}
     if f"{dtype.kind}{dtype.itemsize}" in PCO_DTYPES:
         codecs = {"serializer": PCodec(level=8), "compressors": Crc32cCodec()}
+        if portable:
+            shuffle = BloscCodec(cname="zstd", clevel=9, shuffle="shuffle", typesize=dtype.itemsize)
+            codecs = {"compressors": (shuffle, Crc32cCodec())}
     return codecs | {"fill_value": fill, "config": {"write_empty_chunks": True}}
 
 
@@ -87,10 +99,13 @@ class ArrayWriter:
         dtype: np.typing.DTypeLike,
         attributes: Mapping | None = None,
         dimensions: Sequence[str] | None = None,
+        *,
+        portable: bool = False,
     ) -> None:
         """Create the array; it stays unsealed, and so unusable, until `close`.
 
-        The first axis is time, unless `dimensions` names the axes otherwise.
+        The first axis is time, unless `dimensions` names the axes otherwise. See
+        `recipe` for `portable`.
         """
         dtype = np.dtype(dtype)
         if dtype.kind not in "fciub" or not shape or 0 in shape:
@@ -102,7 +117,7 @@ class ArrayWriter:
             attributes=dict(attributes or {}),
             dimension_names=dimensions or dimension_names(name, len(shape)),
             **layout(shape, dtype),
-            **recipe(dtype),
+            **recipe(dtype, portable=portable),
         )
         shard = (self.array.shards or self.array.chunks)[0]
         self.buffer = np.empty((min(shard, shape[0]), *shape[1:]), dtype)
@@ -159,6 +174,62 @@ def write_array(
     return writer.close()
 
 
+class SeriesWriter:
+    """Append blocks of a time series, and write `NAME_ok` if any reading is missing.
+
+    Gaps hold NaN, or 0 in integers. A reading that is not finite raises: only the
+    source can say that a NaN is a gap.
+    """
+
+    def __init__(
+        self,
+        group: zarr.Group,
+        name: str,
+        shape: tuple[int, ...],
+        dtype: np.typing.DTypeLike,
+        attributes: Mapping | None = None,
+        dimensions: Sequence[str] | None = None,
+    ) -> None:
+        """Create the array; the mask follows only once a gap appears."""
+        self.values = ArrayWriter(group, name, shape, dtype, attributes, dimensions)
+        self.mask, self.steps = None, 0
+        self.new_mask = lambda: ArrayWriter(group, f"{name}_ok", shape, bool, None, dimensions)
+
+    def append(self, block: np.ndarray, ok: np.ndarray | None = None) -> None:
+        """Add steps in order; `ok` tells which values are readings, `None` that all are."""
+        bad = ~np.isfinite(block) if ok is None else ok & ~np.isfinite(block)
+        if bad.any():
+            raise ValueError(
+                f"{self.values.array.path}: {int(bad.sum())} readings are not finite, first "
+                f"at step {self.steps + int(np.argwhere(bad)[0, 0])}: diverged run, or gaps?"
+            )
+        if ok is not None and not ok.all():
+            block = np.where(ok, block, block.dtype.type(np.nan if block.dtype.kind in "fc" else 0))
+            if self.mask is None:
+                self.mask = self.new_mask()
+                self.fill_mask(self.steps)
+        self.values.append(block)
+        self.steps += len(block)
+        if self.mask is not None and ok is not None:
+            self.mask.append(np.asarray(ok, bool))
+        elif self.mask is not None:
+            self.fill_mask(len(block))
+
+    def fill_mask(self, steps: int) -> None:
+        """Mark whole steps as read, a bounded number at a time."""
+        width = self.values.buffer.shape[1:]
+        size = max(1, BLOCK // max(1, math.prod(width)))
+        for lo in range(0, steps, size):
+            self.mask.append(np.ones((min(size, steps - lo), *width), bool))
+
+    def close(self) -> zarr.Array:
+        """Seal the values, and the mask if there is one."""
+        array = self.values.close()
+        if self.mask is not None:
+            self.mask.close()
+        return array
+
+
 def write_series(
     group: zarr.Group,
     name: str,
@@ -171,15 +242,13 @@ def write_series(
 
     `read(lo, hi)` returns source rows, and which of their values are readings (`None`
     for all). `rows` gives the place of each source row in the series, in order. Steps
-    that no row fills are gaps too. Gaps hold NaN, or 0 in integers. A reading that is
-    not finite raises: only the source can say that a NaN is a gap.
+    that no row fills are gaps too. See `SeriesWriter` for what gaps hold.
     """
     first, _ = read(0, 1)
     dtype, shape = first.dtype.newbyteorder("="), (int(rows[-1]) + 1, *first.shape[1:])
     if not len(first) or 0 in shape:
         raise ValueError(f"{group.path}/{name}: no readings of shape {first.shape}")
-    x = ArrayWriter(group, name, shape, dtype, attributes, dimensions)
-    mask, whole = None, len(rows) == shape[0]
+    writer, whole = SeriesWriter(group, name, shape, dtype, attributes, dimensions), len(rows) == shape[0]
     size = max(1, BLOCK // (math.prod(shape[1:]) * dtype.itemsize))
     for lo in range(0, shape[0], size):
         hi = min(lo + size, shape[0])
@@ -191,24 +260,8 @@ def write_series(
             block = np.zeros((hi - lo, *shape[1:]), dtype)
             ok = np.zeros(block.shape, bool)
             block[at], ok[at] = values, True if found is None else found
-        bad = ~np.isfinite(block) if ok is None else ok & ~np.isfinite(block)
-        if bad.any():
-            raise ValueError(
-                f"{group.path}/{name}: {int(bad.sum())} readings are not finite, first "
-                f"at step {lo + int(np.argwhere(bad)[0, 0])}: diverged run, or gaps?"
-            )
-        if ok is not None and not ok.all():
-            block[~ok] = np.nan if dtype.kind in "fc" else 0
-            if mask is None:
-                mask = ArrayWriter(group, f"{name}_ok", shape, bool, None, dimensions)
-                for start in range(0, lo, size):
-                    mask.append(np.ones((min(size, lo - start), *shape[1:]), bool))
-        x.append(block)
-        if mask is not None:
-            mask.append(np.ones(block.shape, bool) if ok is None else ok)
-    x.close()
-    if mask is not None:
-        mask.close()
+        writer.append(block, ok)
+    writer.close()
 
 
 def plain(attributes: Mapping) -> dict[str, object]:
@@ -264,7 +317,7 @@ def new_replica(
     """
     if not (np.isfinite(dt) and dt > 0 and dt_unit):
         raise ValueError(f"{name}: dt must be positive and have a unit, got {dt}")
-    root = raw if isinstance(raw, zarr.Group) else zarr.open_group(raw, mode="a")
+    root = open_raw(raw, "a")
     if name in root:
         if root[name].attrs.get("complete"):
             raise FileExistsError(f"{name} is already in the store")
@@ -441,10 +494,38 @@ def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
     return bad
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Check every array against its seal.")
-    parser.add_argument("raw", help="path or URL of a raw store")
-    root = zarr.open_group(parser.parse_args().raw, mode="r")
-    damaged = verify(root)
-    print("\n".join(f"{k}: {v}" for k, v in damaged.items()) or "all arrays match")
-    raise SystemExit(bool(damaged))
+def archive(raw: str | Path, target: str | Path) -> Path:
+    """Write a finished store as one .zip file, which reads like the store itself.
+
+    For stores of many short replicas, which take about a dozen files each. Open it with
+    `open_raw`. It cannot be added to; the chunks are compressed already and stay as they
+    are. The file is read back and compared with the seals before it gets its name.
+    """
+    raw, target = Path(raw), Path(target)
+    root = zarr.open_group(raw, mode="r")
+    if unfinished := [name for name, g in root.groups() if not g.attrs.get("complete")]:
+        raise ValueError(f"unfinished replicas: {unfinished}")
+    if target.suffix != ".zip":
+        raise ValueError(f"{target} must end in .zip")
+    if target.exists():
+        raise FileExistsError(f"{target} exists")
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".zip-") as folder:
+        draft = Path(folder) / target.name
+        with zipfile.ZipFile(draft, "w", zipfile.ZIP_STORED) as z:
+            for path in sorted(p for p in raw.rglob("*") if p.is_file()):
+                z.write(path, path.relative_to(raw))
+        if bad := verify(open_raw(draft)):
+            raise ValueError(f"{raw}: damaged, not archived: {bad}")
+        os.link(draft, target)
+    return target
+
+
+def open_raw(raw: StoreLike | zarr.Group, mode: Literal["r", "a"] = "r") -> zarr.Group:
+    """Open a store by path, URL, or the name of a .zip file written by `archive`."""
+    if isinstance(raw, zarr.Group):
+        return raw
+    if isinstance(raw, str | Path) and str(raw).endswith(".zip"):
+        if mode != "r":
+            raise ValueError(f"{raw}: an archive cannot be added to")
+        raw = ZipStore(raw, mode="r")
+    return zarr.open_group(raw, mode=mode)

@@ -37,6 +37,9 @@ all = ["malleate[train,s3,simulation,recordings]"]
 test = ["MDAnalysisTests>=2.11", "pytest>=9.2", "safetensors>=0.8"]
 test-s3 = ["boto3>=1.44", "moto[server]>=5.2"]
 
+[project.scripts]
+malleate = "malleate.__main__:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/malleate"]
 
