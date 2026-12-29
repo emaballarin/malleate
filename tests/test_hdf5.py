@@ -7,8 +7,8 @@ import h5py
 import numpy as np
 import pytest
 
-from hdf5 import hdf5_to_raw
-from rawstore import new_replica
+from malleate.hdf5 import hdf5_to_raw
+from malleate.rawstore import new_replica
 
 CLOCK = {"dt": 2, "dt_unit": "ms"}
 
@@ -28,9 +28,7 @@ def test_one_group_per_episode(tmp_path: Path) -> None:
     ):
         demo = f["data/demo_7"]
         notes = {"state": {"fields": ["q1", "q2", "v1", "v2"], "reduce": "last"}}
-        hdf5_to_raw(
-            demo, replica, {"state": "observations"}, group="states", attributes=notes
-        )
+        hdf5_to_raw(demo, replica, {"state": "observations"}, group="states", attributes=notes)
         steps = {"torque": "actions", "done": "done"}
         hdf5_to_raw(demo, replica, steps, group="steps", every=5, offset=10)
         with pytest.raises(ValueError, match="one length per group, got .*51.*50"):
@@ -64,7 +62,7 @@ def test_episodes_joined_in_one_array(tmp_path: Path) -> None:
 
 def test_time_is_checked_as_a_simulator_counts_it(tmp_path: Path, monkeypatch) -> None:
     """A clock that adds its step 100,000 times drifts, and is still that clock."""
-    monkeypatch.setattr("rawstore.BLOCK", 1000)
+    monkeypatch.setattr("malleate.rawstore.BLOCK", 1000)
     time = np.concatenate([[0], np.cumsum(np.full(99_999, 0.002))])
     assert np.abs(time - 0.002 * np.arange(100_000)).max() > 2e-10
     kept = np.delete(np.arange(100_000), [3, 4, 700])
@@ -76,9 +74,7 @@ def test_time_is_checked_as_a_simulator_counts_it(tmp_path: Path, monkeypatch) -
     with h5py.File(tmp_path / "x.h5") as f:
         with new_replica(tmp_path / "raw", "a", **CLOCK) as replica:
             hdf5_to_raw(f, replica, {"x": "x"}, time="time")
-            hdf5_to_raw(
-                f, replica, {"x": "x"}, time="time", rows=slice(10, 20), group="b"
-            )
+            hdf5_to_raw(f, replica, {"x": "x"}, time="time", rows=slice(10, 20), group="b")
             hdf5_to_raw(f["holes"], replica, {"x": "x"}, time="time", group="c")
         for bad in ("slow", "single"):
             with (
@@ -118,9 +114,7 @@ def test_what_was_never_written_is_not_zero(tmp_path: Path) -> None:
             ):
                 hdf5_to_raw(f, replica, {"x": name})
         with (
-            pytest.raises(
-                ValueError, match="1 readings are not finite, first at step 5"
-            ),
+            pytest.raises(ValueError, match="1 readings are not finite, first at step 5"),
             new_replica(tmp_path / "raw", "nan", **CLOCK) as replica,
         ):
             hdf5_to_raw(f, replica, {"x": "nan"})

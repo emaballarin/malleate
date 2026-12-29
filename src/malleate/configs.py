@@ -54,9 +54,7 @@ class Mdp:
         options = dict(pairs)
         if len(options) < len(pairs):
             keys = [k for k, _ in pairs]
-            raise ValueError(
-                f"defined twice: { ({k for k in keys if keys.count(k) > 1}) }"
-            )
+            raise ValueError(f"defined twice: { ({k for k in keys if keys.count(k) > 1}) }")
         return cls(options)
 
     def render(self) -> str:

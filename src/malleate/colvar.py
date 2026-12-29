@@ -11,7 +11,9 @@ import io
 import math
 import re
 import warnings
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator
+from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -21,8 +23,12 @@ import numpy as np
 import polars as pl
 import zarr
 
-from rawstore import PICOSECONDS, place_on_clock, read_blocks, write_array
-from windowpack import check, publish
+from .rawstore import PICOSECONDS
+from .rawstore import place_on_clock
+from .rawstore import read_blocks
+from .rawstore import write_array
+from .windowpack import check
+from .windowpack import publish
 
 BLOCK = 32 << 20  # bytes of values written at once
 
@@ -65,11 +71,7 @@ def read_segment(data: bytes) -> Colvar:
     for _, words in directives(data):
         if words[:1] == ["FIELDS"]:
             fields = tuple(words[1:])
-        elif (
-            words[:1] == ["SET"]
-            and len(words) == 3
-            and constants.setdefault(words[1], words[2]) != words[2]
-        ):
+        elif words[:1] == ["SET"] and len(words) == 3 and constants.setdefault(words[1], words[2]) != words[2]:
             raise ValueError(f"{words[1]} changes within the file")
     if fields[:1] != ("time",) or len(set(fields)) < len(fields):
         raise ValueError(f"expected `time` and distinct columns, got {fields}")
@@ -160,9 +162,7 @@ def column_names(name: str, array: zarr.Array) -> list[str]:
     return names
 
 
-def raw_to_colvar(
-    replica: zarr.Group, target: str | Path, variables: Sequence[str]
-) -> None:
+def raw_to_colvar(replica: zarr.Group, target: str | Path, variables: Sequence[str]) -> None:
     """Write variables that share a clock as one COLVAR file; refuse to overwrite."""
     if Path(target).exists():
         raise FileExistsError(f"{target} exists")
@@ -180,10 +180,7 @@ def raw_to_colvar(
         array, new = replica[v], column_names(v, replica[v])
         names += new
         if "range" in array.attrs:
-            ends = [
-                np.broadcast_to(np.asarray(e, "f8"), array.shape[1:])
-                for e in array.attrs["range"]
-            ]
+            ends = [np.broadcast_to(np.asarray(e, "f8"), array.shape[1:]) for e in array.attrs["range"]]
             for c, lo, hi in zip(new, *(e.ravel().tolist() for e in ends), strict=True):
                 for end, value in (("min", lo), ("max", hi)):
                     text = {math.pi: "pi", -math.pi: "-pi"}.get(value, repr(value))

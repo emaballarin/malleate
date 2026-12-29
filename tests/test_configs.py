@@ -5,9 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from configs import Action, Mdp, Plumed, Splits, from_json, to_json
+from malleate.configs import Action
+from malleate.configs import from_json
+from malleate.configs import Mdp
+from malleate.configs import Plumed
+from malleate.configs import Splits
+from malleate.configs import to_json
 
-RUN = Path(__file__).parent / "reference"
+RUN = Path(__file__).parents[1] / "reference"
 
 
 @pytest.mark.parametrize(
@@ -53,9 +58,7 @@ def test_bad_mdp_is_refused(text: str, error: str) -> None:
         Mdp.parse(text)
 
 
-@pytest.mark.parametrize(
-    "options", [{"dt": "1 ; 2"}, {"dt": ""}, {"a=b": "1"}, {"dt": "1\nx = 2"}]
-)
+@pytest.mark.parametrize("options", [{"dt": "1 ; 2"}, {"dt": ""}, {"a=b": "1"}, {"dt": "1\nx = 2"}])
 def test_mdp_cannot_hold_what_text_cannot(options: dict) -> None:
     """An edited configuration cannot turn into other options when written."""
     with pytest.raises(ValueError, match="MDP"):

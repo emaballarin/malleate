@@ -9,14 +9,19 @@ import argparse
 import hashlib
 import json
 import math
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable
+from collections.abc import Generator
+from collections.abc import Iterator
+from collections.abc import Mapping
+from collections.abc import Sequence
 from contextlib import contextmanager
 from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 import zarr
-from zarr.codecs import Crc32cCodec, ZstdCodec
+from zarr.codecs import Crc32cCodec
+from zarr.codecs import ZstdCodec
 from zarr.codecs.numcodecs import PCodec
 from zarr.storage import StoreLike
 
@@ -132,9 +137,7 @@ class ArrayWriter:
         """Write the remainder and record the digest; refuse a short array."""
         self.flush()
         if self.written != self.array.shape[0]:
-            raise ValueError(
-                f"{self.array.path}: {self.written} of {self.array.shape[0]} rows"
-            )
+            raise ValueError(f"{self.array.path}: {self.written} of {self.array.shape[0]} rows")
         return self.array.update_attributes({"sha256": self.digest.hexdigest()})
 
 
@@ -251,7 +254,7 @@ def new_replica(
     dt_unit: str,
     replace_unfinished: bool = False,
     **attributes: object,
-) -> Iterator[zarr.Group]:
+) -> Generator[zarr.Group]:
     """Create a replica that readers accept only once the block ends without an error.
 
     The time step belongs to the replica, so nothing is inferred from, or written to,
@@ -302,9 +305,7 @@ def rounding_of(times: np.ndarray) -> float:
     return 2 * float(np.spacing(np.abs(times).max()))
 
 
-def steps_of(
-    replica: zarr.Group, times: np.ndarray, unit: str, resolution: float
-) -> np.ndarray:
+def steps_of(replica: zarr.Group, times: np.ndarray, unit: str, resolution: float) -> np.ndarray:
     """Return the step of a replica that each time falls on.
 
     Times are in `unit` and known to within `resolution`, however large they are. Those
@@ -315,38 +316,29 @@ def steps_of(
     scale = PICOSECONDS[unit] / PICOSECONDS[own]
     times = np.asarray(times, np.float64) * scale
     if len(times) < 2 or not np.isfinite(times).all():
-        raise ValueError(
-            f"{replica.path}: a clock needs at least two times, all finite"
-        )
+        raise ValueError(f"{replica.path}: a clock needs at least two times, all finite")
     since = times - t0
     rounding = 1e-12 * np.abs(since) + 2 * np.spacing(np.abs(times))
     allowed = resolution * scale + rounding
     if allowed.max() > dt / 4:
         raise ValueError(
-            f"{replica.path}: times known to {allowed.max():g} {own} cannot be placed "
-            f"on steps of {dt:g} {own}"
+            f"{replica.path}: times known to {allowed.max():g} {own} cannot be placed on steps of {dt:g} {own}"
         )
     steps = np.rint(since / dt)
     away = np.abs(since - steps * dt) > allowed
     if away.any() or steps[0] < 0:
         i = int(np.argmax(away))
-        raise ValueError(
-            f"{replica.path}: time {i}, {since[i]:.10g} {own} after t0, is not a step "
-            f"of {dt:g} {own}"
-        )
+        raise ValueError(f"{replica.path}: time {i}, {since[i]:.10g} {own} after t0, is not a step of {dt:g} {own}")
     gaps = np.diff(steps)
     if (gaps < 1).any():
         i = 1 + int(np.argmax(gaps < 1))
         raise ValueError(
-            f"{replica.path}: time {i} is {gaps[i - 1] * dt:g} {own} after the last "
-            "one: repeated or out of order"
+            f"{replica.path}: time {i} is {gaps[i - 1] * dt:g} {own} after the last one: repeated or out of order"
         )
     return steps.astype("i8")
 
 
-def place_on_clock(
-    replica: zarr.Group, times: np.ndarray, unit: str, resolution: float
-) -> dict[str, int]:
+def place_on_clock(replica: zarr.Group, times: np.ndarray, unit: str, resolution: float) -> dict[str, int]:
     """Return the `every` and `offset` that put these times on a replica's steps.
 
     See `steps_of`. Missing and irregular times raise as well.
@@ -444,7 +436,7 @@ def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
         try:
             for _ in read_blocks(array, shard_cuts(array)):
                 pass
-        except Exception as error:  # noqa: BLE001 - each codec raises its own type
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - each codec raises its own type
             bad[array.path] = f"{type(error).__name__}: {error}"
     return bad
 

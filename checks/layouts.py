@@ -15,9 +15,9 @@ from scipy.signal import lfilter
 from zarr.codecs import BloscCodec
 from zarr.storage import LocalStore
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
-from rawstore import new_replica, write_array  # noqa: E402
-from windowpack import Windows, build_pack, map_tensors, replica_path  # noqa: E402
+sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+from malleate.rawstore import new_replica, write_array
+from malleate.windowpack import Windows, build_pack, map_tensors, replica_path
 
 warnings.simplefilter("ignore")
 rng = np.random.default_rng(np.random.SeedSequence(7))
@@ -62,14 +62,12 @@ gaps = build_pack(tmp / "raw", tmp / "packs", ["md/pos"], mask="mcar1")
 
 arrays = {
     f"Zarr, {c}-step chunks": [
-        zarr.open_array(Counted(tmp / f"zarr{c}/r{r}", read_only=True), mode="r")
-        for r in range(R)
+        zarr.open_array(Counted(tmp / f"zarr{c}/r{r}", read_only=True), mode="r") for r in range(R)
     ]
     for c in (1024, 32)
 }
 arrays["Zarr, raw store recipe"] = [
-    zarr.open_group(Counted(tmp / "raw", read_only=True), mode="r")[f"r{r}/md/pos"]
-    for r in range(R)
+    zarr.open_group(Counted(tmp / "raw", read_only=True), mode="r")[f"r{r}/md/pos"] for r in range(R)
 ]
 tables = [lance.dataset(tmp / f"lance/r{r}.lance") for r in range(R)]
 maps = [map_tensors(replica_path(clean, f"r{r}"))["md/pos"] for r in range(R)]
@@ -97,17 +95,12 @@ def gather(read, replica, start, lag):
     return out
 
 
-print(
-    f"{BATCH} random triplets, {R} replicas x {T} steps x {A} atoms x 3, FP32, cached"
-)
+print(f"{BATCH} random triplets, {R} replicas x {T} steps x {A} atoms x 3, FP32, cached")
 print(f"payload {BATCH * N * A * 12 / 2**20:.2f} MiB per batch")
 for name, (read, batches) in readers.items():
     for lag in (1, 100):
         g = np.random.default_rng(np.random.SeedSequence(11))
-        plan = [
-            (g.integers(R, size=BATCH), g.integers(T - (N - 1) * lag, size=BATCH))
-            for _ in range(batches + 1)
-        ]
+        plan = [(g.integers(R, size=BATCH), g.integers(T - (N - 1) * lag, size=BATCH)) for _ in range(batches + 1)]
         gather(read, *plan[0], lag)
         Counted.read = 0
         for t in tables:
@@ -123,11 +116,7 @@ for name, (read, batches) in readers.items():
             row = A * 12
             at = (first[:, None] + lag * np.arange(N)) * row
             ends = zip(replica.repeat(N), at.ravel())
-            pages = {
-                (r, p)
-                for r, a in ends
-                for p in range(a // 4096, (a + row - 1) // 4096 + 1)
-            }
+            pages = {(r, p) for r, a in ends for p in range(a // 4096, (a + row - 1) // 4096 + 1)}
             size = len(pages) * 4096 * batches
         mib = size / batches / 2**20
         what = "in 4 KiB pages touched" if name.startswith("Memory") else "read"
@@ -162,7 +151,5 @@ for name, pack, need in (
     ms = (time.perf_counter() - start) / len(plan) * 1e3
     index_bytes = sum(t.nbytes for t in w.tables if t is not None)
     kept = len(w) / (R * (T - 200))
-    print(
-        f"  {name:34s} {kept:6.1%} kept, {index_bytes / 1e6:5.2f} MB index, {ms:.2f} ms"
-    )
+    print(f"  {name:34s} {kept:6.1%} kept, {index_bytes / 1e6:5.2f} MB index, {ms:.2f} ms")
 shutil.rmtree(tmp)

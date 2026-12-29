@@ -69,8 +69,5 @@ data.io_stats_incremental()
 got = data.take(index.tolist())["x"].combine_chunks().flatten().to_numpy()
 assert np.array_equal(got.reshape(-1, *SAMPLE), x[index])
 stats = data.io_stats_incremental()
-print(
-    f"  Lance {'':46s} {size / 2**20:5.1f} MiB, "
-    f"{stats.read_iops:3d} reads {stats.read_bytes / 2**20:6.2f} MiB"
-)
+print(f"  Lance {'':46s} {size / 2**20:5.1f} MiB, {stats.read_iops:3d} reads {stats.read_bytes / 2**20:6.2f} MiB")
 shutil.rmtree(tmp)

@@ -13,9 +13,9 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
-from colvar import colvar_to_raw, raw_to_colvar, read_colvar  # noqa: E402
-from rawstore import new_replica  # noqa: E402
+sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+from malleate.colvar import colvar_to_raw, raw_to_colvar, read_colvar
+from malleate.rawstore import new_replica
 
 if "POLARS_MAX_THREADS" not in os.environ:
     for threads in (1, os.cpu_count()):
@@ -67,9 +67,7 @@ with new_replica(tmp / "raw", "r", dt=0.02, dt_unit="ps") as replica:
     colvar_to_raw(path, replica, variables={"x": names[1:]})
 files = [f for f in (tmp / "raw/r/colvar/x/c").rglob("*") if f.is_file()]
 values = ROWS * (COLUMNS - 1)
-print(
-    f"  raw store: {sum(f.stat().st_size for f in files) / values:.2f} bytes per value"
-)
+print(f"  raw store: {sum(f.stat().st_size for f in files) / values:.2f} bytes per value")
 for dtype in ("f4", "f8"):
     v = x[:, 1:].astype(dtype)
     mib = v.nbytes / 2**20
@@ -87,10 +85,8 @@ for dtype in ("f4", "f8"):
         print(f"    text is {out.stat().st_size / v.nbytes:.2f} times the binary size")
     else:
         frame = pl.DataFrame(v)
-        write = lambda: frame.write_csv(tmp / "p", separator=" ", include_header=False)  # noqa: E731
+        write = lambda: frame.write_csv(tmp / "p", separator=" ", include_header=False)
         timed("Polars alone", mib, write)
         assert np.array_equal(np.loadtxt(tmp / "p", dtype="f4"), v)
-        print(
-            f"    text is {(tmp / 'p').stat().st_size / v.nbytes:.2f} times the binary size"
-        )
+        print(f"    text is {(tmp / 'p').stat().st_size / v.nbytes:.2f} times the binary size")
 shutil.rmtree(tmp)

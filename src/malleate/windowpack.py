@@ -17,17 +17,22 @@ import math
 import mmap
 import os
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
+from collections.abc import Sequence
 from contextlib import suppress
 from functools import cached_property
 from pathlib import Path
-from typing import IO, NamedTuple
+from typing import IO
+from typing import NamedTuple
 
 import numpy as np
 import zarr
 from zarr.storage import StoreLike
 
-from rawstore import new_replica, read_blocks, seal_of, write_array
+from .rawstore import new_replica
+from .rawstore import read_blocks
+from .rawstore import seal_of
+from .rawstore import write_array
 
 PACK_FORMAT = 2  # raise it whenever the same inputs would give different files
 BLOCK = 32 << 20  # bytes of raw data handled at once; it affects rounding of moments
@@ -66,9 +71,7 @@ def request_rows(tensor: np.ndarray, rows: np.ndarray) -> None:
         tensor.base.madvise(mmap.MADV_WILLNEED, lo, hi - lo)
 
 
-def write_header(
-    f: IO[bytes], specs: dict[str, tuple[np.dtype, tuple[int, ...]]]
-) -> dict[str, int]:
+def write_header(f: IO[bytes], specs: dict[str, tuple[np.dtype, tuple[int, ...]]]) -> dict[str, int]:
     """Write a safetensors header and return where each tensor's bytes start."""
     header, end = {}, 0
     for name, (dtype, shape) in specs.items():
@@ -118,8 +121,7 @@ def plan_variable(replica: zarr.Group, name: str, spec: dict) -> dict:
     every, offset, average = spec["every"], spec["offset"], spec["average"]
     if every % e or (offset - o) % e or offset < o:
         raise ValueError(
-            f"{array.path} is read every {e} steps from {o}: "
-            f"it has no readings every {every} from {offset}"
+            f"{array.path} is read every {e} steps from {o}: it has no readings every {every} from {offset}"
         )
     if average > 1 and average % e:
         raise ValueError(f"{array.path}: cannot average {average} of every {e} steps")
@@ -150,9 +152,7 @@ def file_key(plans: dict[str, dict], spec: dict) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def check(
-    x: np.ndarray, parts: list[np.ndarray], array: zarr.Array, lo: int, limit: int
-) -> np.ndarray | None:
+def check(x: np.ndarray, parts: list[np.ndarray], array: zarr.Array, lo: int, limit: int) -> np.ndarray | None:
     """Join the masks of one block, and refuse readings that are not finite or exact."""
     ok = None
     for part in parts:
@@ -172,9 +172,7 @@ def check(
     return None if ok is None else np.broadcast_to(ok, x.shape)
 
 
-def reduce_blocks(
-    x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: float
-) -> tuple[np.ndarray, float]:
+def reduce_blocks(x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: float) -> tuple[np.ndarray, float]:
     """Average axis 1; blocks with too few readings become NaN.
 
     Also return the shortest resultant of a circular average: near 0, the angles in some
@@ -201,9 +199,7 @@ def reduce_blocks(
     elif how == "last":
         y = np.where(w[:, -1], x[:, -1], np.nan)
     else:
-        raise ValueError(
-            f"cannot average a variable whose `reduce` attribute is {how!r}"
-        )
+        raise ValueError(f"cannot average a variable whose `reduce` attribute is {how!r}")
     return np.where(enough, y, np.nan), shortest
 
 
@@ -300,10 +296,7 @@ def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) 
 def pack_replica(replica: zarr.Group, files: Path, spec: dict) -> dict[str, object]:
     """Write a replica's file unless it exists, and return its entry for `pack.json`."""
     plans = {name: plan_variable(replica, name, spec) for name in spec["variables"]}
-    spans = [
-        (p["array"].shape[0] - p["begin"] - p["window"]) // p["size"] + 1
-        for p in plans.values()
-    ]
+    spans = [(p["array"].shape[0] - p["begin"] - p["window"]) // p["size"] + 1 for p in plans.values()]
     steps = min(spans)
     if steps < 1 or max(spans) - steps > 1:
         raise ValueError(f"{replica.name}: variables span {spans} pack steps")
@@ -388,16 +381,10 @@ def replica_path(pack: str | Path, replica: str) -> Path:
 def verify_pack(pack: str | Path) -> list[str]:
     """Reread a pack, which also caches it, and return the replicas that are damaged."""
     entries = read_spec(pack)["replicas"]
-    return [
-        r
-        for r, e in entries.items()
-        if file_digest(replica_path(pack, r)) != e["sha256"]
-    ]
+    return [r for r, e in entries.items() if file_digest(replica_path(pack, r)) != e["sha256"]]
 
 
-def statistics(
-    pack: str | Path, replicas: Sequence[str]
-) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+def statistics(pack: str | Path, replicas: Sequence[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return each variable's per-channel mean and standard deviation over replicas.
 
     Pass training replicas only. Nothing is reread: packing stored the moments.
@@ -485,9 +472,7 @@ class Windows:
         self.variables, self.n = spec["variables"], n
         stride = self.every if stride is None else stride
         if n < 1 or min(lag, stride) < 1 or lag % self.every or stride % self.every:
-            raise ValueError(
-                f"lag and stride must be positive multiples of {self.every}"
-            )
+            raise ValueError(f"lag and stride must be positive multiples of {self.every}")
         self.lag, self.stride = lag // self.every, stride // self.every
         self.paths = [replica_path(pack, r) for r in replicas]
         self.prefetch = prefetch
@@ -498,18 +483,13 @@ class Windows:
             same = np.isclose(e["dt"], self.dt, rtol=1e-3, atol=0)
             if e["dt_unit"] != self.dt_unit or not same:
                 raise ValueError(
-                    f"{r} has a step of {e['dt']} {e['dt_unit']}, "
-                    f"{replicas[0]} of {self.dt} {self.dt_unit}"
+                    f"{r} has a step of {e['dt']} {e['dt_unit']}, {replicas[0]} of {self.dt} {self.dt_unit}"
                 )
         shapes = {tuple(m[v].shape[1:] for v in self.variables) for m in self.maps}
         ranks = {tuple(map(len, s)) for s in shapes}
         if len(ranks) > 1 or (len(shapes) > 1 and not pad):
-            raise ValueError(
-                f"replicas differ in shape, pad them or make one Windows each: {shapes}"
-            )
-        self.shapes = [
-            tuple(map(max, *s)) if len(s) > 1 else s[0] for s in zip(*shapes)
-        ]
+            raise ValueError(f"replicas differ in shape, pad them or make one Windows each: {shapes}")
+        self.shapes = [tuple(map(max, *s)) if len(s) > 1 else s[0] for s in zip(*shapes)]
         self.padded = len(shapes) > 1
         self.tables, sizes, masked = [], [], False
         for tensors in self.maps:
@@ -523,9 +503,7 @@ class Windows:
                 table = valid_starts(usable, n, self.lag, self.stride)
             self.tables.append(table)
             room = steps - (n - 1) * self.lag
-            sizes.append(
-                max(0, -(-room // self.stride)) if table is None else len(table)
-            )
+            sizes.append(max(0, -(-room // self.stride)) if table is None else len(table))
         self.edges = np.cumsum([0, *sizes])
         self.partial = self.padded or (masked and min_present < 1)
         if not self.edges[-1]:
@@ -585,9 +563,7 @@ class Windows:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Check a pack against its recorded SHA-256, and cache it in memory."
-    )
+    parser = argparse.ArgumentParser(description="Check a pack against its recorded SHA-256, and cache it in memory.")
     parser.add_argument("pack", type=Path)
     damaged = verify_pack(parser.parse_args().pack)
     print(f"damaged: {damaged}" if damaged else "all files match")

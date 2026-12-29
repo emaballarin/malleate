@@ -9,14 +9,21 @@ import zarr
 from MDAnalysis.lib.formats.libmdaxdr import XTCFile
 from MDAnalysis.transformations import unwrap
 from MDAnalysis.transformations.nojump import NoJump
-from MDAnalysisTests.datafiles import GRO, TPR, XTC
+from MDAnalysisTests.datafiles import GRO
+from MDAnalysisTests.datafiles import TPR
+from MDAnalysisTests.datafiles import XTC
 
-from colvar import colvar_to_raw
-from rawstore import arrays, new_replica, write_array
-from trajectory import clock_of, raw_to_xtc, trajectory_to_raw
-from windowpack import Windows, build_pack
+from malleate.colvar import colvar_to_raw
+from malleate.rawstore import arrays
+from malleate.rawstore import new_replica
+from malleate.rawstore import write_array
+from malleate.trajectory import clock_of
+from malleate.trajectory import raw_to_xtc
+from malleate.trajectory import trajectory_to_raw
+from malleate.windowpack import build_pack
+from malleate.windowpack import Windows
 
-RUN = Path(__file__).parent / "reference"
+RUN = Path(__file__).parents[1] / "reference"
 
 
 def add_run(raw, name, topology, trajectory, selection="protein", **attributes) -> None:
@@ -55,9 +62,7 @@ def test_store_feeds_windows(tmp_path: Path) -> None:
     assert len(windows) == 2 * (10 - 4)
     assert windows[[0, 11]].x["particles/positions"].shape == (2, 3, 214, 3)
     with pytest.raises(ValueError, match="cannot average"):
-        build_pack(
-            tmp_path / "raw", tmp_path, ["particles/positions"], every=2, average=2
-        )
+        build_pack(tmp_path / "raw", tmp_path, ["particles/positions"], every=2, average=2)
 
 
 def test_irregular_clock_is_refused_and_cleaned_up(tmp_path: Path) -> None:
@@ -113,9 +118,7 @@ def drifting(tmp_path_factory) -> Path:
     """Shift the sample run along all three vectors of its skewed box, to cross it."""
     path = tmp_path_factory.mktemp("drift") / "drift.xtc"
     universe = mda.Universe(TPR, XTC)
-    shift = (
-        np.array([1 / 6, 1 / 8, -1 / 7]) @ universe.trajectory[0].triclinic_dimensions
-    )
+    shift = np.array([1 / 6, 1 / 8, -1 / 7]) @ universe.trajectory[0].triclinic_dimensions
     with mda.Writer(str(path), len(universe.atoms)) as writer:
         for k, _ in enumerate(universe.trajectory):
             universe.atoms.positions = universe.atoms.positions + k * shift
@@ -163,12 +166,8 @@ def reference_run(raw: Path, trajectory: str, **options) -> zarr.Group:
     return zarr.open_group(raw, mode="r")["w"]
 
 
-@pytest.mark.parametrize(
-    ("trajectory", "every", "error"), [("md.xtc", 5, 2e-3), ("md.trr", 50, 2e-6)]
-)
-def test_positions_agree_with_plumed_step_by_step(
-    tmp_path: Path, trajectory: str, every: int, error: float
-) -> None:
+@pytest.mark.parametrize(("trajectory", "every", "error"), [("md.xtc", 5, 2e-3), ("md.trr", 50, 2e-6)])
+def test_positions_agree_with_plumed_step_by_step(tmp_path: Path, trajectory: str, every: int, error: float) -> None:
     """A distance from the positions equals the one PLUMED printed at the same step."""
     run = reference_run(tmp_path / "raw", trajectory, timestep=0.002)
     assert dict(run["particles"].attrs)["every"] == every
@@ -314,9 +313,7 @@ def test_times_and_step_numbers_of_an_xtc(tmp_path: Path) -> None:
     """Frames carry ps and 32-bit steps, which the importer reads back."""
     x = np.zeros((3, 4, 3))
     replica = predicted(tmp_path / "a", x, dt=2, dt_unit="ns", t0=1)
-    assert raw_to_xtc(replica, tmp_path / "a.xtc", positions="m/x") == [
-        tmp_path / "a.xtc"
-    ]
+    assert raw_to_xtc(replica, tmp_path / "a.xtc", positions="m/x") == [tmp_path / "a.xtc"]
     assert labels(tmp_path / "a.xtc") == [(10, 21e3), (15, 31e3), (20, 41e3)]
     raw_to_xtc(replica, tmp_path / "b.xtc", positions="m/x", timestep=0.5)
     assert [step for step, _ in labels(tmp_path / "b.xtc")] == [42000, 62000, 82000]

@@ -7,16 +7,14 @@ import numpy as np
 import pytest
 import zarr
 
-from rawstore import (
-    ArrayWriter,
-    new_replica,
-    place_on_clock,
-    place_with_gaps,
-    seal,
-    verify,
-    write_array,
-    write_series,
-)
+from malleate.rawstore import ArrayWriter
+from malleate.rawstore import new_replica
+from malleate.rawstore import place_on_clock
+from malleate.rawstore import place_with_gaps
+from malleate.rawstore import seal
+from malleate.rawstore import verify
+from malleate.rawstore import write_array
+from malleate.rawstore import write_series
 
 DTYPES = ("f2", "f4", "f8", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "?")
 
@@ -48,8 +46,8 @@ def test_round_trip_and_damage(tmp_path: Path, dtype: str) -> None:
 
 def test_blocks_of_any_length_give_the_same_array(tmp_path: Path, monkeypatch) -> None:
     """Shards and digest do not depend on how the data arrives."""
-    monkeypatch.setattr("rawstore.CHUNK", 200)
-    monkeypatch.setattr("rawstore.SHARD", 800)
+    monkeypatch.setattr("malleate.rawstore.CHUNK", 200)
+    monkeypatch.setattr("malleate.rawstore.SHARD", 800)
     x, seals = sample("f4"), set()
     root = zarr.open_group(tmp_path / "raw", mode="w")
     for i, sizes in enumerate(([300], [1] * 300, [7, 100, 0, 193])):
@@ -158,7 +156,7 @@ def test_absolute_times_are_checked_as_closely(tmp_path: Path) -> None:
 @pytest.mark.parametrize("size", [1, 7, 10_000])
 def test_series_with_gaps(tmp_path: Path, monkeypatch, dtype: str, size: int) -> None:
     """Lost readings and absent rows become gaps, whatever the block they fall in."""
-    monkeypatch.setattr("rawstore.BLOCK", size * 3 * np.dtype(dtype).itemsize)
+    monkeypatch.setattr("malleate.rawstore.BLOCK", size * 3 * np.dtype(dtype).itemsize)
     rng = np.random.default_rng(size)
     x = rng.integers(0, 2, (200, 3)).astype(dtype)
     read_ok = rng.random(x.shape) > 0.1

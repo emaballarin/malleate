@@ -9,11 +9,18 @@ import pytest
 import zarr
 from zarr.storage import MemoryStore
 
-from colvar import colvar_to_raw, number, raw_to_colvar, read_colvar
-from rawstore import new_replica, verify, write_array
-from windowpack import Windows, build_pack, pack_to_raw
+from malleate.colvar import colvar_to_raw
+from malleate.colvar import number
+from malleate.colvar import raw_to_colvar
+from malleate.colvar import read_colvar
+from malleate.rawstore import new_replica
+from malleate.rawstore import verify
+from malleate.rawstore import write_array
+from malleate.windowpack import build_pack
+from malleate.windowpack import pack_to_raw
+from malleate.windowpack import Windows
 
-FILE = Path(__file__).parent / "reference/COLVAR"
+FILE = Path(__file__).parents[1] / "reference/COLVAR"
 HEAD = "#! FIELDS time a phi\n#! SET min_phi -pi\n#! SET max_phi pi\n"
 
 
@@ -143,11 +150,9 @@ def test_there_and_back(tmp_path: Path) -> None:
 
 def test_any_variable_can_be_written(tmp_path: Path, monkeypatch) -> None:
     """FP32 channels, gaps, integers, an offset clock and another unit all survive."""
-    monkeypatch.setattr("colvar.BLOCK", 500)
+    monkeypatch.setattr("malleate.colvar.BLOCK", 500)
     rng = np.random.default_rng(0)
-    x = rng.normal(size=(50, 2, 3)).astype("f4") * 10.0 ** rng.integers(
-        -9, 9, (50, 2, 3)
-    )
+    x = rng.normal(size=(50, 2, 3)).astype("f4") * 10.0 ** rng.integers(-9, 9, (50, 2, 3))
     x, ok = x.astype("f4"), rng.random((50, 2)) > 0.2
     x[~ok] = np.nan
     ring = {"range": [0, [90.0, 180.5]], "reduce": "circular"}
@@ -156,9 +161,7 @@ def test_any_variable_can_be_written(tmp_path: Path, monkeypatch) -> None:
         write_array(group, "x", x)
         write_array(group, "x_ok", ok)
         write_array(group, "n", np.arange(50) * 10**15)
-        write_array(
-            group, "angle", np.abs(x[:, 0, :2]) * 0 + 1.5, **ring, fields=["u", "v"]
-        )
+        write_array(group, "angle", np.abs(x[:, 0, :2]) * 0 + 1.5, **ring, fields=["u", "v"])
         write_array(group, "angle_ok", ok[:, 0])
     raw_to_colvar(replica, tmp_path / "C", ["g/x", "g/n", "g/angle"])
     text = (tmp_path / "C").read_text()

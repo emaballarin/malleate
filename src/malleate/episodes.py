@@ -18,7 +18,9 @@ import numpy as np
 import polars as pl
 import zarr
 
-from rawstore import place_on_clock, rounding_of, write_series
+from .rawstore import place_on_clock
+from .rawstore import rounding_of
+from .rawstore import write_series
 
 BOOKKEEPING = {"timestamp", "frame_index", "episode_index", "index", "task_index"}
 TOLERANCE = 1e-4  # s, how far LeRobot itself lets a time stamp be off
@@ -79,10 +81,7 @@ def read_lerobot(root: str | Path) -> LeRobot:
         (text,) = set(table.columns) - {"task_index"}
         tasks = dict(table.select("task_index", text).iter_rows())
     else:
-        lines = [
-            [json.loads(line) for line in (root / f"meta/{f}.jsonl").open()]
-            for f in ("episodes", "tasks")
-        ]
+        lines = [[json.loads(line) for line in (root / f"meta/{f}.jsonl").open()] for f in ("episodes", "tasks")]
         rows = [(e["episode_index"], e["length"]) for e in lines[0]]
         size = info["chunks_size"]
         where = [{"episode_chunk": e // size, "episode_index": e} for e, _ in rows]
@@ -124,9 +123,7 @@ def to_array(column: pl.Series, shape: Sequence[int]) -> np.ndarray:
     return column.to_numpy().reshape(rows, *shape)
 
 
-def lerobot_to_raw(
-    dataset: LeRobot, episode: int, replica: zarr.Group, *, group: str = "frames"
-) -> zarr.Group:
+def lerobot_to_raw(dataset: LeRobot, episode: int, replica: zarr.Group, *, group: str = "frames") -> zarr.Group:
     """Add one episode to an open replica, whose step must be `dataset.dt` seconds."""
     features, found = dataset.info["features"], dataset.episodes[episode]
     signals = [k for k, v in features.items() if k not in BOOKKEEPING and is_signal(v)]
@@ -143,8 +140,7 @@ def lerobot_to_raw(
     allowed = TOLERANCE + rounding_of(stamps)
     if (off := np.abs(stamps - frame / fps).max()) > allowed:
         raise ValueError(
-            f"{found.path}: time stamps of episode {episode} are up to {off:g} s off "
-            f"their frame at {fps} fps"
+            f"{found.path}: time stamps of episode {episode} are up to {off:g} s off their frame at {fps} fps"
         )
     skipped = [k for k in features if k not in BOOKKEEPING and k not in signals]
     out = replica.create_group(group, attributes=clock | {"skipped": skipped})
@@ -166,13 +162,11 @@ def lerobot_to_raw(
             frame,
             names_of(features[name]),
         )
-    replica.update_attributes(
-        {
-            "source_format": f"LeRobot {dataset.info['codebase_version']}",
-            "episode_index": episode,
-            "dt_source": "nominal",
-            "robot_type": dataset.info.get("robot_type"),
-            "tasks": {str(i): dataset.tasks[i] for i in np.unique(task).tolist()},
-        }
-    )
+    replica.update_attributes({
+        "source_format": f"LeRobot {dataset.info['codebase_version']}",
+        "episode_index": episode,
+        "dt_source": "nominal",
+        "robot_type": dataset.info.get("robot_type"),
+        "tasks": {str(i): dataset.tasks[i] for i in np.unique(task).tolist()},
+    })
     return out

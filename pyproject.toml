@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[project]
+name = "malleate"
+dynamic = ["version"]
+authors = [
+    {name = "Emanuele Ballarin", email = "emanuele@ballarin.cc"}
+]
+description = "Array datasets for research, from raw recordings and simulations to random training windows"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.14.11"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "License :: OSI Approved :: MIT License",
+]
+dependencies = [
+    "numpy>=2.5",
+    "zarr>=3.4",
+    "numcodecs[pcodec]>=0.17.1",
+]
+
+[project.optional-dependencies]
+train = ["grain>=0.2.18"]
+s3 = ["s3fs>=2026.9"]
+simulation = ["MDAnalysis>=2.11", "msgspec>=0.22", "polars>=2.2"]
+recordings = ["h5py>=3.16", "msgspec>=0.22", "netCDF4>=1.7.6", "polars>=2.2", "xarray>=2026.9"]
+all = ["malleate[train,s3,simulation,recordings]"]
+test = ["MDAnalysisTests>=2.11", "pytest>=9.2", "safetensors>=0.8"]
+test-s3 = ["boto3>=1.44", "moto[server]>=5.2"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/malleate"]
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/malleate/_version.py"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --strict-markers"

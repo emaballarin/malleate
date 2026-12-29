@@ -14,7 +14,8 @@ from pathlib import Path
 import MDAnalysis as mda
 import numpy as np
 import zarr
-from zarr.codecs import BloscCodec, Crc32cCodec
+from zarr.codecs import BloscCodec
+from zarr.codecs import Crc32cCodec
 from zarr.codecs.numcodecs import PCodec
 
 warnings.simplefilter("ignore")
@@ -33,21 +34,14 @@ u = mda.Universe(args.topology, args.trajectory)
 frames = u.trajectory[: args.frames]
 water = u.select_atoms("resname SOL HOH WAT TIP3 TIP4")
 print(f"{len(u.atoms)} atoms, {len(water) / len(u.atoms):.0%} water")
-print(
-    f"{len(u.trajectory)} frames, one every {u.trajectory.dt:.1f} ps, "
-    f"{len(frames)} used"
-)
+print(f"{len(u.trajectory)} frames, one every {u.trajectory.dt:.1f} ps, {len(frames)} used")
 data = Path(args.trajectory).read_bytes() if len(u.trajectory) <= args.frames else b""
 if data:
-    print(
-        f"gzip keeps {len(gzip.compress(data)) / len(data):.1%} of the trajectory file"
-    )
+    print(f"gzip keeps {len(gzip.compress(data)) / len(data):.1%} of the trajectory file")
 protein = u.select_atoms("protein")
 if len(protein.bonds):
     longest = [protein.bonds.values().max() / 10 for _ in frames]
-    print(
-        f"longest protein bond as stored: {min(longest):.2f} to {max(longest):.2f} nm"
-    )
+    print(f"longest protein bond as stored: {min(longest):.2f} to {max(longest):.2f} nm")
 if trr is not None:
     t = mda.Universe(args.topology, trr)
     size = Path(trr).stat().st_size / len(u.atoms) / len(t.trajectory)
@@ -55,10 +49,7 @@ if trr is not None:
     gap = [(a.positions.astype("f8") - b.positions) / 10 for a, b in pairs]
     rms = np.sqrt(np.mean(np.square(gap)))
     print(f"XTC minus TRR: {rms:.6f} nm RMS; 0.001/sqrt(12) = {0.001 / 12**0.5:.6f} nm")
-    print(
-        f"TRR {size:.1f} bytes per atom per frame, "
-        f"velocities {t.trajectory.ts.has_velocities}"
-    )
+    print(f"TRR {size:.1f} bytes per atom per frame, velocities {t.trajectory.ts.has_velocities}")
 
 tmp = Path(tempfile.mkdtemp())
 shuffle = BloscCodec(cname="zstd", clevel=9, shuffle="shuffle", typesize=4)
@@ -84,13 +75,9 @@ for name, atoms in (("whole system", u.atoms), ("protein", protein)):
     ):
         shutil.rmtree(tmp / "z", ignore_errors=True)
         chunks = (min(len(x), max(1, (4 << 20) // x[0].nbytes)), *x.shape[1:])
-        z = zarr.create_array(
-            tmp / "z", shape=x.shape, dtype=values.dtype, chunks=chunks, **options
-        )
+        z = zarr.create_array(tmp / "z", shape=x.shape, dtype=values.dtype, chunks=chunks, **options)
         z[:] = values
         assert np.array_equal(z[:], values)
-        size = (
-            sum(f.stat().st_size for f in (tmp / "z").rglob("*") if f.is_file()) / cells
-        )
+        size = sum(f.stat().st_size for f in (tmp / "z").rglob("*") if f.is_file()) / cells
         print(f"    {size:5.2f} {size / xtc:4.2f}x  {label}")
 shutil.rmtree(tmp)

@@ -23,12 +23,12 @@ import numpy as np
 import xarray as xr
 import zarr
 
-sys.path.insert(0, os.fspath(Path(__file__).resolve().parents[1]))
-from cf import raw_to_xarray, start_of, xarray_to_raw
-from episodes import lerobot_to_raw, read_lerobot
-from hdf5 import hdf5_to_raw
-from rawstore import arrays, new_replica, write_array
-from windowpack import Windows, build_pack
+sys.path.insert(0, os.fspath(Path(__file__).resolve().parents[1] / "src"))
+from malleate.cf import raw_to_xarray, start_of, xarray_to_raw
+from malleate.episodes import lerobot_to_raw, read_lerobot
+from malleate.hdf5 import hdf5_to_raw
+from malleate.rawstore import arrays, new_replica, write_array
+from malleate.windowpack import Windows, build_pack
 
 warnings.simplefilter("ignore")
 source, work = Path(sys.argv[1]), Path(tempfile.mkdtemp())
@@ -52,9 +52,7 @@ for version in ("v3.0", "v2.1"):
     speed = len(data.episodes) / (time.perf_counter() - start)
     store = zarr.open_group(raw, mode="r")
     seals[version] = {a.path: a.attrs["sha256"] for a in arrays(store)}
-    print(
-        f"  {version}: {tree(root / 'data')}; {speed:.0f} episodes/s into {tree(raw)}"
-    )
+    print(f"  {version}: {tree(root / 'data')}; {speed:.0f} episodes/s into {tree(raw)}")
 print(f"  same seals from both: {seals['v3.0'] == seals['v2.1']}, {len(seals['v2.1'])}")
 pack = build_pack(raw, work / "packs", ["frames/observation.state", "frames/action"])
 windows = Windows(pack, sorted(store.group_keys()), n=3, lag=1)
@@ -72,10 +70,7 @@ with h5py.File(source / "hopper.hdf5") as f:
         for name, path in names.items():
             assert (replica[f"signals/{name}"][:] == f[path][lo:hi]).all()
     speed = 300 / (time.perf_counter() - start)
-print(
-    f"  {len(ends)} episodes in 3 arrays of 1000000 rows; {speed:.0f} "
-    "episodes/s imported and compared"
-)
+print(f"  {len(ends)} episodes in 3 arrays of 1000000 rows; {speed:.0f} episodes/s imported and compared")
 
 with h5py.File(source / "lift.hdf5") as f:
     rows = 0
@@ -121,9 +116,7 @@ walk = np.cumsum(np.random.default_rng(1).normal(size=(2**21, 64)), 0).astype("f
 steps = np.arange(len(walk))
 with h5py.File(work / "walk.h5", "w") as f:
     f["x"] = walk
-xr.Dataset(
-    {"x": (("time", "c"), walk)}, {"time": ("time", steps, {"units": "s"})}
-).to_netcdf(work / "walk.nc")
+xr.Dataset({"x": (("time", "c"), walk)}, {"time": ("time", steps, {"units": "s"})}).to_netcdf(work / "walk.nc")
 for label in ("write_array", "hdf5_to_raw", "xarray_to_raw"):
     start = time.perf_counter()
     with new_replica(work / "walk", label, dt=1, dt_unit="s") as replica:

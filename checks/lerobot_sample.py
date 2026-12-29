@@ -12,12 +12,14 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
-from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+from huggingface_hub import hf_hub_download
+from huggingface_hub import HfApi
+from huggingface_hub import snapshot_download
 from zarr.storage import MemoryStore
 
-sys.path.insert(0, os.fspath(Path(__file__).resolve().parents[1]))
-from episodes import lerobot_to_raw, read_lerobot
-from rawstore import arrays, new_replica
+sys.path.insert(0, os.fspath(Path(__file__).resolve().parents[1] / "src"))
+from malleate.episodes import lerobot_to_raw, read_lerobot
+from malleate.rawstore import arrays, new_replica
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--count", type=int, default=60)
@@ -32,12 +34,8 @@ for name in (names[i] for i in order):
     if tried == args.count:
         break
     try:
-        info = json.loads(
-            Path(
-                hf_hub_download(name, "meta/info.json", repo_type="dataset")
-            ).read_text()
-        )
-    except Exception as error:  # noqa: BLE001 - gated, deleted or not this layout
+        info = json.loads(Path(hf_hub_download(name, "meta/info.json", repo_type="dataset")).read_text())
+    except Exception as error:
         outcomes[f"not tried: {type(error).__name__}"] += 1
         continue
     if not 0 < info.get("total_frames", 0) <= args.frames:
@@ -60,7 +58,7 @@ for name in (names[i] for i in order):
                 episodes += 1
         outcomes["imported whole"] += 1
         versions[info["codebase_version"]] += 1
-    except Exception as error:  # noqa: BLE001 - the point is to see them all
+    except Exception as error:
         text = str(error).replace(folder, "").splitlines()[0]
         outcomes[f"refused: {type(error).__name__}: {text[:110]}"] += 1
     print(tried, name, file=sys.stderr, flush=True)

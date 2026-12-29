@@ -8,7 +8,9 @@ from pathlib import Path
 
 import numpy as np
 
-from windowpack import Windows, read_spec, replica_path
+from .windowpack import read_spec
+from .windowpack import replica_path
+from .windowpack import Windows
 
 
 def evict(pack: Path, replicas: list[str]) -> None:
@@ -22,7 +24,7 @@ def evict(pack: Path, replicas: list[str]) -> None:
 
 def disk_bytes() -> int:
     """Return the bytes this process has read from storage so far."""
-    lines = Path("/proc/self/io").read_text().splitlines()
+    lines = Path("/proc/self/io").read_text(encoding="utf-8").splitlines()
     return int(dict(line.split(": ") for line in lines)["read_bytes"])
 
 

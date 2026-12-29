@@ -8,8 +8,12 @@ import pytest
 import zarr
 from zarr.errors import ChunkNotFoundError
 
-from rawstore import new_replica, verify, write_array
-from windowpack import build_pack, map_tensors, replica_path
+from malleate.rawstore import new_replica
+from malleate.rawstore import verify
+from malleate.rawstore import write_array
+from malleate.windowpack import build_pack
+from malleate.windowpack import map_tensors
+from malleate.windowpack import replica_path
 
 boto3 = pytest.importorskip("boto3")
 server = pytest.importorskip("moto.server")

@@ -13,8 +13,11 @@ import zarr
 from safetensors.numpy import load_file
 from zarr.errors import ChunkNotFoundError
 
-import windowpack as wp
-from rawstore import new_replica, seal, verify, write_array
+from malleate import windowpack as wp
+from malleate.rawstore import new_replica
+from malleate.rawstore import seal
+from malleate.rawstore import verify
+from malleate.rawstore import write_array
 
 GOLDEN = (
     2,
@@ -85,9 +88,7 @@ def test_windows_match_direct_indexing(tmp_path: Path, seed: int, gaps: bool) ->
     average = int(rng.choice([w for w in (4, 8) if w <= every] or [1]))
     average = average if rng.random() < 0.5 else 1
     names = ["fast/pos"] + ["slow/aux"] * (every % 4 == 0)
-    pack = wp.build_pack(
-        tmp_path / "raw", tmp_path, names, every=every, average=average
-    )
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, names, every=every, average=average)
     n, lag = int(rng.integers(1, 5)), every * int(rng.integers(1, 6))
     stride, need = every * int(rng.integers(1, 4)), float(rng.choice([0, 0.6, 1]))
     w = wp.Windows(pack, ["b", "a"], n, lag, stride=stride, min_present=need)
@@ -103,9 +104,7 @@ def test_windows_match_direct_indexing(tmp_path: Path, seed: int, gaps: bool) ->
                 starts = range(0, len(x) - window + 1, size)
                 x = np.stack([x[s : s + window] for s in starts])
                 few = np.isfinite(x).mean(1) < 0.5
-                x = np.where(
-                    few, np.nan, np.nansum(x, 1) / np.isfinite(x).sum(1).clip(1)
-                )
+                x = np.where(few, np.nan, np.nansum(x, 1) / np.isfinite(x).sum(1).clip(1))
             else:
                 x = x[::size]
             series[name] = x.astype("f4")
@@ -175,9 +174,7 @@ def test_interrupted_build_resumes(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(wp, "write_replica", flaky)
     with pytest.raises(KeyboardInterrupt):
         wp.build_pack(tmp_path / "raw", tmp_path / "out", ["fast/pos"])
-    assert [p.name[:2] for p in (tmp_path / "out/files").glob("*.safetensors")] == [
-        "a-"
-    ]
+    assert [p.name[:2] for p in (tmp_path / "out/files").glob("*.safetensors")] == ["a-"]
     assert not list((tmp_path / "out").rglob("*.partial"))
     assert not list((tmp_path / "out").glob("*/pack.json"))
     wp.build_pack(tmp_path / "raw", tmp_path / "out", ["fast/pos"])
@@ -251,9 +248,7 @@ def test_zero_min_block_keeps_any_reading(tmp_path: Path) -> None:
     x = np.where(ok, 7.0, np.nan)[:, None]
     write_one(raw, x=(x, {"reduce": "last"}), x_ok=(ok, {}))
     for need, want in ((0.01, np.nan), (0, 7)):
-        pack = wp.build_pack(
-            raw, tmp_path, ["g/x"], every=200, average=200, min_block=need
-        )
+        pack = wp.build_pack(raw, tmp_path, ["g/x"], every=200, average=200, min_block=need)
         got = wp.map_tensors(wp.replica_path(pack, "a"))["g/x"]
         np.testing.assert_array_equal(got, [[want]])
 
@@ -270,12 +265,8 @@ def test_impossible_requests_are_refused(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("block")
 @pytest.mark.parametrize("gaps", [False, True])
-@pytest.mark.parametrize(
-    ("every", "average", "offset"), [(10, 3, 7), (10, 1, 7), (7, 7, 2), (8, 4, 4)]
-)
-def test_short_averages_and_offsets(
-    tmp_path: Path, every: int, average: int, offset: int, gaps: bool
-) -> None:
+@pytest.mark.parametrize(("every", "average", "offset"), [(10, 3, 7), (10, 1, 7), (7, 7, 2), (8, 4, 4)])
+def test_short_averages_and_offsets(tmp_path: Path, every: int, average: int, offset: int, gaps: bool) -> None:
     """Each pack step averages the right readings, and `start` says where they begin."""
     x = write_raw(tmp_path / "raw", 2, gaps=gaps)["b", "fast/pos"]
     clock = {"every": every, "average": average, "offset": offset}
@@ -317,9 +308,7 @@ def test_pickle_leaves_data_behind(tmp_path: Path) -> None:
     data = pickle.dumps(w)
     assert len(data) < 2000
     index = np.arange(len(w))
-    np.testing.assert_array_equal(
-        pickle.loads(data)[index].x["fast/pos"], w[index].x["fast/pos"]
-    )
+    np.testing.assert_array_equal(pickle.loads(data)[index].x["fast/pos"], w[index].x["fast/pos"])
 
 
 def test_growing_raw_repacks_only_what_is_new(tmp_path: Path) -> None:
@@ -383,10 +372,7 @@ def test_concurrent_builds_do_not_interfere(tmp_path: Path, kill: bool) -> None:
             write_array(root.create_group("g"), "x", x)
     context = multiprocessing.get_context("spawn")
     start, results = context.Event(), context.Queue()
-    jobs = [
-        context.Process(target=build_and_sum, args=(raw, out, start, results))
-        for _ in range(4)
-    ]
+    jobs = [context.Process(target=build_and_sum, args=(raw, out, start, results)) for _ in range(4)]
     for job in jobs:
         job.start()
     start.set()
@@ -407,9 +393,7 @@ def test_prefetch_changes_nothing_but_speed(tmp_path: Path) -> None:
     """Requesting rows first returns the same batches, up to the last step."""
     write_raw(tmp_path / "raw", 0, gaps=True)
     pack = wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos", "slow/aux"], every=4)
-    one, two = (
-        wp.Windows(pack, ["a", "b"], 3, 8, min_present=0, prefetch=p) for p in (0, 1)
-    )
+    one, two = (wp.Windows(pack, ["a", "b"], 3, 8, min_present=0, prefetch=p) for p in (0, 1))
     index = np.arange(len(one))
     for name in ("fast/pos", "slow/aux"):
         np.testing.assert_array_equal(one[index].x[name], two[index].x[name])

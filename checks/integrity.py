@@ -11,11 +11,12 @@ import lance
 import numpy as np
 import pyarrow as pa
 import zarr
-from safetensors.numpy import load_file, save_file
+from safetensors.numpy import load_file
+from safetensors.numpy import save_file
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
-from rawstore import new_replica, recipe, verify, write_array  # noqa: E402
-from windowpack import build_pack  # noqa: E402
+sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+from malleate.rawstore import new_replica, recipe, verify, write_array
+from malleate.windowpack import build_pack
 
 warnings.simplefilter("ignore")
 rng = np.random.default_rng(np.random.SeedSequence(20261228))
@@ -32,9 +33,7 @@ def write_zarr(path, **options):
 def write_icechunk(path):
     repo = icechunk.Repository.create(icechunk.local_filesystem_storage(str(path)))
     session = repo.writable_session("main")
-    z = zarr.create_array(
-        session.store, name="x", shape=x.shape, dtype="f4", chunks=(256, 100, 3)
-    )
+    z = zarr.create_array(session.store, name="x", shape=x.shape, dtype="f4", chunks=(256, 100, 3))
     z[:] = x
     session.commit("x")
 

@@ -8,10 +8,14 @@ import numpy as np
 import polars as pl
 import pytest
 
-from episodes import LeRobot, lerobot_to_raw, read_lerobot
-from rawstore import arrays, new_replica, verify
+from malleate.episodes import LeRobot
+from malleate.episodes import lerobot_to_raw
+from malleate.episodes import read_lerobot
+from malleate.rawstore import arrays
+from malleate.rawstore import new_replica
+from malleate.rawstore import verify
 
-SAMPLE = Path(__file__).parent / "reference/lerobot"
+SAMPLE = Path(__file__).parents[1] / "reference/lerobot"
 DATA = "data/chunk-000/file-000.parquet"
 
 

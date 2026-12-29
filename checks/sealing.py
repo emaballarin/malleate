@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 import zarr
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
-import rawstore  # noqa: E402
-from windowpack import build_pack, verify_pack  # noqa: E402
+sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+from malleate import rawstore
+from malleate.windowpack import build_pack, verify_pack
 
 rng = np.random.default_rng(np.random.SeedSequence(20261229))
 x = np.cumsum(rng.normal(size=(300_000, 300)) * 0.01, 0).astype("f4")

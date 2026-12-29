@@ -10,18 +10,25 @@ import numpy as np
 import pytest
 import zarr
 
-from colvar import raw_to_colvar, read_colvar
-from configs import Mdp, Plumed, from_json, squash, to_json
-from episodes import lerobot_to_raw, read_lerobot
-from hdf5 import hdf5_to_raw
-from rawstore import new_replica, read_file, write_array, write_file
-from trajectory import raw_to_xtc, trajectory_to_raw
+from malleate.colvar import raw_to_colvar
+from malleate.colvar import read_colvar
+from malleate.configs import from_json
+from malleate.configs import Mdp
+from malleate.configs import Plumed
+from malleate.configs import squash
+from malleate.configs import to_json
+from malleate.episodes import lerobot_to_raw
+from malleate.episodes import read_lerobot
+from malleate.hdf5 import hdf5_to_raw
+from malleate.rawstore import new_replica
+from malleate.rawstore import read_file
+from malleate.rawstore import write_array
+from malleate.rawstore import write_file
+from malleate.trajectory import raw_to_xtc
+from malleate.trajectory import trajectory_to_raw
 
-RUN = Path(__file__).parent / "reference"
-needs = {
-    tool: pytest.mark.skipif(shutil.which(tool) is None, reason=f"no {tool}")
-    for tool in ("gmx", "plumed")
-}
+RUN = Path(__file__).parents[1] / "reference"
+needs = {tool: pytest.mark.skipif(shutil.which(tool) is None, reason=f"no {tool}") for tool in ("gmx", "plumed")}
 
 
 def grompp(folder: Path, text: str) -> dict[str, str] | None:
@@ -165,10 +172,7 @@ def test_plumed_reads_our_colvar(tmp_path: Path, exported) -> None:
     It wraps periodic values itself, which costs them a few last digits.
     """
     _, x, phi = exported
-    text = (
-        "x: READ FILE=OUT VALUES=x\nphi: READ FILE=OUT VALUES=phi\n"
-        "PRINT ARG=x,phi FILE=COLVAR FMT=%.17g\n"
-    )
+    text = "x: READ FILE=OUT VALUES=x\nphi: READ FILE=OUT VALUES=phi\nPRINT ARG=x,phi FILE=COLVAR FMT=%.17g\n"
     path = driver(tmp_path, text, "--noatoms", "--timestep", "0.1")
     lines = path.read_text().splitlines()
     assert lines[1:3] == ["#! SET min_phi -pi", "#! SET max_phi pi"]
@@ -226,9 +230,7 @@ def test_grompp_takes_our_gro(tmp_path: Path, returned) -> None:
     structure, *_ = returned
     command = ["gmx", "-nobackup", "grompp", "-f", RUN / "md.mdp", "-c", structure]
     command += ["-p", RUN / "topol.top", "-maxwarn", "2"]
-    run = subprocess.run(
-        command, cwd=tmp_path, capture_output=True, text=True, check=True
-    )
+    run = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=True)
     assert "non-matching" not in run.stderr + run.stdout
 
 
@@ -283,9 +285,7 @@ def test_a_saved_mujoco_run(tmp_path: Path) -> None:
     """A run long enough for MuJoCo's own clock to drift is taken as regular."""
     mujoco, h5py = (pytest.importorskip(m) for m in ("mujoco", "h5py"))
     body = '<body><joint axis="0 1 0"/><geom size=".1" pos="0 0 -1"/></body>'
-    model = mujoco.MjModel.from_xml_string(
-        f'<mujoco><option timestep="0.002"/><worldbody>{body}</worldbody></mujoco>'
-    )
+    model = mujoco.MjModel.from_xml_string(f'<mujoco><option timestep="0.002"/><worldbody>{body}</worldbody></mujoco>')
     state, steps = mujoco.MjData(model), 100_000
     state.qpos[0] = 1
     kept = {k: np.empty((steps, n)) for k, n in (("time", 0), ("qpos", 1), ("qvel", 1))}

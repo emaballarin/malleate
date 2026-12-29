@@ -7,10 +7,14 @@ import pytest
 import xarray as xr
 import zarr
 
-from cf import raw_to_xarray, start_of, xarray_to_raw
-from rawstore import arrays, new_replica, verify
+from malleate.cf import raw_to_xarray
+from malleate.cf import start_of
+from malleate.cf import xarray_to_raw
+from malleate.rawstore import arrays
+from malleate.rawstore import new_replica
+from malleate.rawstore import verify
 
-BUOY = Path(__file__).parent / "reference/buoy.nc"
+BUOY = Path(__file__).parents[1] / "reference/buoy.nc"
 HOURS = {"units": "hours since 2020-01-01"}
 
 
@@ -78,9 +82,7 @@ def test_packed_values_are_unpacked(tmp_path: Path) -> None:
     """Scale, offset and unsigned bytes follow the rules, and leave a note."""
     counts = np.array([0, 100, -999, 200], "i2")
     notes = {"scale_factor": 0.01, "add_offset": 273.15, "_FillValue": np.int16(-999)}
-    data = series(counts, **notes).assign(
-        u=("time", np.array([-1, 1, 2, 3], "i1"), {"_Unsigned": "true"})
-    )
+    data = series(counts, **notes).assign(u=("time", np.array([-1, 1, 2, 3], "i1"), {"_Unsigned": "true"}))
     replica = load(data, tmp_path / "raw")
     x, ok = replica["signals/x"], replica["signals/x_ok"][:]
     np.testing.assert_array_equal(ok, [True, True, False, True])
@@ -97,7 +99,7 @@ def test_packed_values_are_unpacked(tmp_path: Path) -> None:
 
 def test_what_does_not_change_in_time(tmp_path: Path, monkeypatch) -> None:
     """Coordinates stay, time comes first, and the rest is noted or listed."""
-    monkeypatch.setattr("rawstore.BLOCK", 100)
+    monkeypatch.setattr("malleate.rawstore.BLOCK", 100)
     x = np.arange(120.0).reshape(3, 40)
     data = series(x, dims=("station", "time")).assign(
         lat=("station", np.array([1.0, np.nan, 3])),
@@ -170,9 +172,7 @@ RAGGED = {"sample_dimension": "obs"}
         (series(np.array([1, np.inf])), "1 readings are not finite, first at step 1"),
     ],
 )
-def test_what_has_no_clock_or_meaning_is_refused(
-    tmp_path: Path, data: xr.Dataset, error: str
-) -> None:
+def test_what_has_no_clock_or_meaning_is_refused(tmp_path: Path, data: xr.Dataset, error: str) -> None:
     """Each breach raises by name, and leaves no replica."""
     clock = {"dt": 3600, "dt_unit": "s", "t0": 1577836800}
     with (
@@ -185,9 +185,7 @@ def test_what_has_no_clock_or_meaning_is_refused(
 
 def test_dates_need_a_start(tmp_path: Path) -> None:
     """Forgetting `t0` names it, and other axes can serve as time."""
-    dates = np.datetime64("2023-01-01T00:00", "ns") + np.arange(5) * np.timedelta64(
-        1, "h"
-    )
+    dates = np.datetime64("2023-01-01T00:00", "ns") + np.arange(5) * np.timedelta64(1, "h")
     data = xr.Dataset({"x": ("valid_time", np.ones(5))}, {"valid_time": dates})
     assert start_of(data, "valid_time") == 1672531200
     with (

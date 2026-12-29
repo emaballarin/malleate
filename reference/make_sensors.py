@@ -29,9 +29,7 @@ def write_lerobot(folder: Path) -> None:
     shutil.rmtree(folder, ignore_errors=True)
     keys = ("dtype", "shape", "names")
     features = {k: dict(zip(keys, v, strict=True)) for k, v in FEATURES.items()}
-    data = LeRobotDataset.create(
-        "local/sample", 30, features, folder, robot_type="arm", use_videos=False
-    )
+    data = LeRobotDataset.create("local/sample", 30, features, folder, robot_type="arm", use_videos=False)
     rng = np.random.default_rng(3)
     for episode in range(3):
         for i in range(20 + episode):

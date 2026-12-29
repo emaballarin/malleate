@@ -16,14 +16,12 @@ import numpy as np
 import xarray as xr
 import zarr
 
-from rawstore import (
-    PICOSECONDS,
-    ArrayWriter,
-    place_with_gaps,
-    plain,
-    rounding_of,
-    write_series,
-)
+from .rawstore import ArrayWriter
+from .rawstore import PICOSECONDS
+from .rawstore import place_with_gaps
+from .rawstore import plain
+from .rawstore import rounding_of
+from .rawstore import write_series
 
 UNITS = {
     "d": "days day d",
@@ -59,8 +57,7 @@ def times_of(dataset: xr.Dataset, time: str) -> tuple[np.ndarray, str, float, bo
         axis = xr.decode_cf(xr.Dataset(coords={time: axis}))[time].variable
     if axis.dtype.kind != "M":
         raise ValueError(
-            f"{time} is not on the standard calendar: count from its start instead, "
-            f"with a plain unit such as `days`"
+            f"{time} is not on the standard calendar: count from its start instead, with a plain unit such as `days`"
         )
     seconds = (axis.values - np.datetime64(0, "s")) / np.timedelta64(1, "s")
     return seconds, "s", rounding, True
@@ -121,9 +118,7 @@ def xarray_to_raw(
     for name, x in dataset.variables.items():
         if ragged := {"sample_dimension", "instance_dimension"} & set(x.attrs):
             raise ValueError(f"{name} has {ragged}: several series in one, split them")
-    dataset = xr.decode_cf(
-        dataset, mask_and_scale=False, decode_times=False, decode_coords=False
-    )
+    dataset = xr.decode_cf(dataset, mask_and_scale=False, decode_times=False, decode_coords=False)
     times, unit, rounding, dates = times_of(dataset, time)
     if dates and "t0" not in replica.attrs:
         raise ValueError(
@@ -136,9 +131,7 @@ def xarray_to_raw(
     numeric = {k for k, x in variables.items() if x.dtype.kind in "fciub"}
     numeric -= {dataset[time].attrs.get("bounds")}
     series = {k for k in numeric if time in variables[k].dims}
-    masks = {f"{k}_ok" for k in series} & {
-        k for k in series if dataset[k].dtype == bool
-    }
+    masks = {f"{k}_ok" for k in series} & {k for k in series if dataset[k].dtype == bool}
     axes = {d for k in series for d in variables[k].dims}
     if not series:
         raise ValueError(f"nothing in the dataset depends on {time!r}")
@@ -168,9 +161,7 @@ def xarray_to_raw(
             values, ok = readings(name, x)
             values = values if ok.all() else np.where(ok, values, np.nan)
             values = values.astype(values.dtype.newbyteorder("="))
-            writer = ArrayWriter(
-                out, name, x.shape, values.dtype, notes(x), [*map(str, x.dims)]
-            )
+            writer = ArrayWriter(out, name, x.shape, values.dtype, notes(x), [*map(str, x.dims)])
             writer.append(values)
             writer.close()
         else:
@@ -192,9 +183,7 @@ def raw_to_xarray(replica: zarr.Group, group: str) -> xr.Dataset:
     `rawstore.verify` for that. `to_netcdf` and the like work from here.
     """
     node, clock = replica[group], replica.attrs
-    view = xr.open_zarr(
-        replica.store, group=node.path, consolidated=False, decode_cf=False, chunks=None
-    )
+    view = xr.open_zarr(replica.store, group=node.path, consolidated=False, decode_cf=False, chunks=None)
     steps = np.arange(view.sizes["time"]) * node.attrs.get("every", 1)
     times = clock.get("t0", 0.0) + (steps + node.attrs.get("offset", 0)) * clock["dt"]
     units = UNITS[clock["dt_unit"]].split()[0]

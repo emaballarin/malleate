@@ -1,0 +1,28 @@
+# The standard configuration, verbatim from ~/formatters/ruff/ebdefault/ruff.toml, plus `extend-exclude`: hatch-vcs writes
+# _version.py at build time, and `respect-gitignore = false` would have it linted.
+
+line-length = 120
+preview = true
+respect-gitignore = false
+target-version = "py314"
+
+extend-exclude = ["src/malleate/_version.py"]
+
+[analyze]
+    preview = true
+
+[format]
+    docstring-code-format = true
+    docstring-code-line-length = 100
+    preview = true
+
+[lint]
+    ignore = ["F401", "I001"]
+    preview = true
+    task-tags = ["FIXME", "TODO", "MEMENTO"]
+
+[lint.per-file-ignores]
+    # Tests match messages loosely, enter contexts by hand and share setup inside `pytest.raises` on purpose.
+    "tests/**" = ["unnecessary-dunder-call", "pytest-raises-with-multiple-statements", "pytest-raises-ambiguous-pattern", "unnecessary-regular-expression"]
+    # Scripts that measure: they must survive any error of the library measured, and time closures at once.
+    "checks/**" = ["function-uses-loop-variable", "catch-exception-or-base-exception", "comparison-with-itself", "subprocess-run-without-check", "unspecified-encoding", "try-except-pass"]

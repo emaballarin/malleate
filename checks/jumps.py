@@ -12,13 +12,14 @@ import numpy as np
 import zarr
 from MDAnalysis.transformations import unwrap
 from MDAnalysis.transformations.nojump import NoJump
-from MDAnalysisTests.datafiles import TPR, XTC
+from MDAnalysisTests.datafiles import TPR
+from MDAnalysisTests.datafiles import XTC
 
 ROOT = Path(__file__).parents[1]
-sys.path.insert(0, str(ROOT))
-from colvar import colvar_to_raw  # noqa: E402
-from rawstore import new_replica, write_array  # noqa: E402
-from trajectory import raw_to_xtc, trajectory_to_raw  # noqa: E402
+sys.path.insert(0, str(ROOT / "src"))
+from malleate.colvar import colvar_to_raw
+from malleate.rawstore import new_replica, write_array
+from malleate.trajectory import raw_to_xtc, trajectory_to_raw
 
 warnings.simplefilter("ignore")
 tmp = Path(tempfile.mkdtemp())
@@ -51,9 +52,7 @@ def size(x):
     return sum(f.stat().st_size for f in files if f.is_file()) / x[..., 0].size
 
 
-print(
-    "adenylate kinase, shifted by a sixth of a box length per frame and wrapped again"
-)
+print("adenylate kinase, shifted by a sixth of a box length per frame and wrapped again")
 print(f"box {np.linalg.norm(box) / 10:.2f} nm, shift {np.linalg.norm(box) / 60:.2f} nm")
 whole = read(TPR, tmp / "drift.xtc", "protein", [unwrap], convert_units=False)
 for name, x in (
@@ -61,9 +60,7 @@ for name, x in (
     ("trajectory.py", ours(TPR, tmp / "drift.xtc", "protein", 100)),
 ):
     moves = np.linalg.norm(np.diff(x.mean(1), axis=0), axis=1)
-    print(
-        f"  {name}: centre moves by {' '.join(f'{m:.2f}' for m in moves)} nm per frame"
-    )
+    print(f"  {name}: centre moves by {' '.join(f'{m:.2f}' for m in moves)} nm per frame")
 
 run = ROOT / "reference"
 args = run / "md.tpr", run / "md.xtc", "all"
@@ -81,9 +78,7 @@ for name, x in (
     altered = (x != stored) & (np.abs(x - stored) < 0.5)
     step = np.abs(np.diff(x, axis=0)).max()
     print(f"  {name:27s} {step:5.2f} nm  {altered.mean():6.1%}  {size(x):5.2f}")
-print(
-    "  distance between two atoms: from the stored positions, against PLUMED's column"
-)
+print("  distance between two atoms: from the stored positions, against PLUMED's column")
 for name in ("md.xtc", "md.trr"):
     with new_replica(tmp / name, "a", dt=0.02, dt_unit="ps") as replica:
         source = run / name

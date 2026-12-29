@@ -27,15 +27,13 @@ import zarr
 from MDAnalysis.lib.formats.libmdaxdr import XTCFile
 from MDAnalysis.transformations import unwrap
 
-from rawstore import (
-    PICOSECONDS,
-    ArrayWriter,
-    new_replica,
-    place_on_clock,
-    read_blocks,
-    shard_cuts,
-    write_array,
-)
+from .rawstore import ArrayWriter
+from .rawstore import new_replica
+from .rawstore import PICOSECONDS
+from .rawstore import place_on_clock
+from .rawstore import read_blocks
+from .rawstore import shard_cuts
+from .rawstore import write_array
 
 UNITS = {"positions": "nm", "velocities": "nm/ps", "forces": "kJ/(mol nm)"}
 FAR = 8192  # nm. Beyond, FP32 is too coarse for the 0.001 nm of an .xtc
@@ -69,9 +67,7 @@ def trajectory_to_raw(
     group.update_attributes(place_on_clock(replica, times, "ps", resolution))
 
 
-def clock_of(
-    times: np.ndarray, steps: np.ndarray, timestep: float | None
-) -> tuple[np.ndarray, float]:
+def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None) -> tuple[np.ndarray, float]:
     """Return times and their resolution, from the FP32 times or from step numbers.
 
     Files hold times that are off by up to a few units in the last FP32 place.
@@ -79,14 +75,10 @@ def clock_of(
     coarse = 2 * float(np.spacing(np.float32(np.abs(times).max())))
     if timestep is None:
         return times, coarse
-    whole = steps[0] % 2**32 + np.cumsum(
-        [0, *(np.diff(steps) % 2**32)]
-    )  # 32-bit counts
+    whole = steps[0] % 2**32 + np.cumsum([0, *(np.diff(steps) % 2**32)])  # 32-bit counts
     exact = whole * timestep
     if (np.abs(exact - times) > coarse + 1e-6 * timestep).any():
-        raise ValueError(
-            f"step numbers times {timestep} ps do not give the file's times"
-        )
+        raise ValueError(f"step numbers times {timestep} ps do not give the file's times")
     return exact, 1e-6 * timestep
 
 
@@ -108,9 +100,7 @@ def write_topology(group: zarr.Group, atoms: mda.AtomGroup, selection: str) -> N
     group.attrs.update(names | {"selection": selection})
 
 
-def follow(
-    x: np.ndarray, box: np.ndarray, before: np.ndarray | None
-) -> tuple[np.ndarray, np.ndarray]:
+def follow(x: np.ndarray, box: np.ndarray, before: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
     """Shift atoms by box vectors to the images nearest to `before`, in box fractions.
 
     Return the positions, and their fractions for the next frame. An atom that needs no
@@ -126,9 +116,7 @@ def follow(
     return x, fractions - images
 
 
-def write_frames(
-    group: zarr.Group, universe: mda.Universe, atoms: mda.AtomGroup
-) -> tuple[np.ndarray, np.ndarray]:
+def write_frames(group: zarr.Group, universe: mda.Universe, atoms: mda.AtomGroup) -> tuple[np.ndarray, np.ndarray]:
     """Stream the frames, checking the bonds; return the times and step numbers."""
     count, frame = len(universe.trajectory), universe.trajectory[0]
     kept = ["positions"]
@@ -211,13 +199,9 @@ def raw_to_xtc(
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".xtc-") as folder:
         drafts, cuts, n = [Path(folder) / p.name for p in outputs], shard_cuts(x), 0
         with XTCFile(str(drafts[-1]), "w") as f:
-            for block, *rest in zip(
-                *(read_blocks(a, cuts) for a in sources), strict=True
-            ):
+            for block, *rest in zip(*(read_blocks(a, cuts) for a in sources), strict=True):
                 if not all((np.abs(b) < FAR).all() for b in (block, *rest)):
-                    raise ValueError(
-                        f"{x.path}: positions or box not finite, or beyond {FAR} nm"
-                    )
+                    raise ValueError(f"{x.path}: positions or box not finite, or beyond {FAR} nm")
                 boxes = rest[0] if rest else np.zeros((len(block), 3, 3), "f4")
                 if n == 0 and len(drafts) > 1:
                     drafts[0].write_text(gro(replica["topology"], block[0], boxes[0]))
@@ -233,9 +217,7 @@ def frame_labels(
     replica: zarr.Group, group: zarr.Group, count: int, timestep: float | None
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the time in ps and the 32-bit step number of each frame."""
-    index = group.attrs.get("offset", 0) + group.attrs.get("every", 1) * np.arange(
-        count
-    )
+    index = group.attrs.get("offset", 0) + group.attrs.get("every", 1) * np.arange(count)
     unit = PICOSECONDS[replica.attrs["dt_unit"]]
     times = (replica.attrs.get("t0", 0.0) + index * replica.attrs["dt"]) * unit
     if timestep is not None:
@@ -254,8 +236,7 @@ def gro(topology: zarr.Group, x: np.ndarray, box: np.ndarray) -> str:
     rows = zip(topology["resids"][:], resnames, names, x.tolist(), strict=True)
     for n, (resid, resname, name, xyz) in enumerate(rows, 1):
         lines.append(
-            f"{resid % 100000:5d}{resname[:5]:<5}{name[:5]:>5}{n % 100000:5d}"
-            + "".join(f"{v:8.3f}" for v in xyz)
+            f"{resid % 100000:5d}{resname[:5]:<5}{name[:5]:>5}{n % 100000:5d}" + "".join(f"{v:8.3f}" for v in xyz)
         )
     order = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)]
     cell = [float(box[i, j]) for i, j in order]
@@ -267,9 +248,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     for name in ("raw", "replica", "topology", "trajectory"):
         parser.add_argument(name)
-    parser.add_argument(
-        "--dt", type=float, required=True, help="step of the replica, ps"
-    )
+    parser.add_argument("--dt", type=float, required=True, help="step of the replica, ps")
     parser.add_argument("--selection", default="protein")
     parser.add_argument("--timestep", type=float, help="MD step, ps, for exact times")
     args = parser.parse_args()

@@ -12,7 +12,10 @@ import h5py
 import numpy as np
 import zarr
 
-from rawstore import place_with_gaps, plain, rounding_of, write_series
+from .rawstore import place_with_gaps
+from .rawstore import plain
+from .rawstore import rounding_of
+from .rawstore import write_series
 
 INTERNAL = {"CLASS", "NAME", "DIMENSION_LIST", "REFERENCE_LIST"}
 
@@ -72,9 +75,7 @@ def hdf5_to_raw(
             values = x[start + lo : start + hi]
             if missing is None:
                 return values, None
-            return values, ~(
-                np.isnan(values) if np.isnan(missing) else values == missing
-            )
+            return values, ~(np.isnan(values) if np.isnan(missing) else values == missing)
 
         found = {k: v for k, v in x.attrs.items() if k not in INTERNAL}
         notes = plain(found | dict((attributes or {}).get(name, {})))

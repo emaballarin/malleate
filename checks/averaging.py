@@ -85,24 +85,16 @@ print("  the triplet fit as a mini-batch loss |C2 - F C1|^2, relative error of i
 for size in (16, 64, 256):
     order = rng.permutation(len(flat[0]))
     order = order[: len(order) // (2 * size) * 2 * size].reshape(-1, 2, size)
-    c1, c2 = (
-        np.einsum("nsbi,nsbj->nsij", b[order], flat[0][order]) / size for b in flat[1:]
-    )
-    one = np.einsum("nsij,nskj->ik", c2, c1) @ np.linalg.inv(
-        np.einsum("nsij,nskj->ik", c1, c1)
-    )
+    c1, c2 = (np.einsum("nsbi,nsbj->nsij", b[order], flat[0][order]) / size for b in flat[1:])
+    one = np.einsum("nsij,nskj->ik", c2, c1) @ np.linalg.inv(np.einsum("nsij,nskj->ik", c1, c1))
     top = np.einsum("nsij,nskj->ik", c2, c1[:, ::-1])
     two = top @ np.linalg.inv(np.einsum("nsij,nskj->ik", c1, c1[:, ::-1]))
-    print(
-        f"    batch {size:3d}: one batch {error(one):.1%}, two halves {error(two):.1%}"
-    )
+    print(f"    batch {size:3d}: one batch {error(one):.1%}, two halves {error(two):.1%}")
 
 path = 9.9 + 0.004 * np.arange(100)
 wrapped = np.mod(path, 10.0)
 print("atom drifting from 9.900 to 10.296 in a periodic box of length 10")
-print(
-    f"  mean of wrapped coordinates {wrapped.mean():.3f}, true {path.mean() % 10:.3f}"
-)
+print(f"  mean of wrapped coordinates {wrapped.mean():.3f}, true {path.mean() % 10:.3f}")
 
 p = 50 + np.cumsum(rng.normal(size=200_000) * 1e-4)
 exact = np.diff(p)
@@ -128,13 +120,8 @@ print(f"  from the circular mean {factor(mean / np.abs(mean)):.3f}")
 for size in (100, 1000):
     free = np.abs(np.exp(2j * np.pi * rng.random((20_000, size))).mean(1))
     middle, high = np.percentile(free, (50, 99))
-    print(
-        f"resultant of {size} unrelated angles: median {middle:.3f}, "
-        f"99th percentile {high:.3f}"
-    )
+    print(f"resultant of {size} unrelated angles: median {middle:.3f}, 99th percentile {high:.3f}")
 
-print(
-    "m at which a pairs fit is right: sqrt(3 noise tau) against the scalar runs above"
-)
+print("m at which a pairs fit is right: sqrt(3 noise tau) against the scalar runs above")
 for theta, noise, formula, found in crossings:
     print(f"  theta {theta} noise {noise}: {formula:4.1f} against {found:4.1f}")
