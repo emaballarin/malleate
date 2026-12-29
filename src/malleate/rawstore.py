@@ -568,6 +568,7 @@ def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
     """
     bad, members = {}, []
     if isinstance(node, zarr.Group):
+        node = open_raw(node)
         members = members_of(node)
         known = {m.basename for m in members if m.path.rpartition("/")[0] == node.path}
         bad |= dict.fromkeys(sync(folders_in(node, known)), "files without a zarr.json")

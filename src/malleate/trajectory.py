@@ -86,7 +86,7 @@ def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None, t0: f
     exact = whole * timestep
     known, start = 2 * float(np.spacing(np.float32(abs(times[0])))), times[0] - exact[0]
     lap = 2**32 * timestep  # what the counter forgot
-    told = [t0, np.rint(start / lap) * lap]
+    told = [t0 + np.rint((start - t0) / lap) * lap, np.rint(start / lap) * lap]
     if known <= timestep / 4:
         told.append(np.rint(start / timestep) * timestep)
     start = next((s for s in told if abs(s - start) <= known), 0)

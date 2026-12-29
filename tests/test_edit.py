@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -507,3 +508,60 @@ def test_families_survive_a_pack(tmp_path: Path) -> None:
     cut(replica, tmp_path / "pieces", {"a": (0, 80), "b": (40, 120)})
     pack_to_raw(build_pack(tmp_path / "pieces", tmp_path, ["fast/pos"], every=2), tmp_path / "coarse")
     assert {families(open_raw(tmp_path / "coarse"))(name) for name in "ab"} == {"run"}
+
+
+@pytest.mark.parametrize(
+    "mixes",
+    [
+        lambda t, p: np.stack([t - t[0], p], 1).astype("f4"),
+        lambda t, p: np.stack([t * 0, p - p.mean(dtype="f8")], 1).astype("f4"),
+    ],
+    ids=["time since the block began", "pressure less its mean"],
+)
+def test_a_large_input_does_not_excuse_mixing(tmp_path: Path, monkeypatch, mixes) -> None:
+    """Unix time counts in 1e9 s, and an FP32 result cannot tell 100 s there: that is no measure of its rounding."""
+    monkeypatch.setattr("malleate.edit.BLOCK", 1 << 12)
+    pressure = 101325 + 0.02 * np.sin(np.arange(6000) / 400) + 0.01 * np.random.default_rng(0).normal(size=6000)
+    with new_replica(tmp_path / "raw", "a", dt=10, dt_unit="ms") as replica:
+        group = replica.create_group("g")
+        write_array(group, "unix", 1.8e9 + 0.01 * np.arange(6000))
+        write_array(group, "p", pressure)
+    with pytest.raises(ValueError, match="depend on their neighbours"):
+        derive(replica, "g/y", mixes, ["g/unix", "g/p"])
+
+
+def test_older_handles_know_of_no_loss(tmp_path: Path) -> None:
+    """What was derived and lost since a handle was opened is missed by it, too."""
+    make(tmp_path / "raw", 16)
+    zarr.consolidate_metadata(tmp_path / "raw")
+    plain, old = writable(tmp_path / "raw"), zarr.open_group(tmp_path / "raw")["run"]
+    derive(writable(tmp_path / "raw"), "fast/y", lambda x: 2 * x, ["fast/pos"])
+    shutil.rmtree(tmp_path / "raw/run/fast/y")
+    shutil.rmtree(tmp_path / "raw/run/fast/y_ok")
+    lost = {"run/fast/y": "missing", "run/fast/y_ok": "missing"}
+    with pytest.raises(ZeroDivisionError):
+        derive(plain, "fast/y", lambda x: 1 / 0, ["fast/pos"])
+    assert verify(old) == verify(writable(tmp_path / "raw")) == lost
+
+
+def test_a_failure_leaves_nothing_in_a_group_with_an_old_listing(tmp_path: Path, monkeypatch) -> None:
+    """Zarr writes one into a group when an attribute is set through a handle that was opened by it."""
+    make(tmp_path / "raw", 17)
+    zarr.consolidate_metadata(tmp_path / "raw")
+    zarr.open_group(tmp_path / "raw")["run"]["fast"].attrs["note"] = "x"
+    before = verify(writable(tmp_path / "raw"))
+    monkeypatch.setattr("malleate.edit.BLOCK", 1000)
+    calls = iter(range(99))
+    with pytest.raises(ZeroDivisionError):
+        derive(writable(tmp_path / "raw"), "fast/y", lambda x: 2 * x if next(calls) < 4 else 1 / 0, ["fast/pos"])
+    assert not list((tmp_path / "raw/run/fast").glob("y*")) and before == verify(writable(tmp_path / "raw")) == {}
+
+
+def test_pieces_of_a_replica_opened_by_itself_know_its_name(tmp_path: Path) -> None:
+    """`zarr.open_group("raw/run")` has no name of its own, but its store has."""
+    make(tmp_path / "raw", 18, gaps=0)
+    alone = zarr.open_group(tmp_path / "raw/run")
+    cut(alone, tmp_path / "pieces", {"a": (0, 80), "b": (40, 120)})
+    pack_to_raw(build_pack(tmp_path / "pieces", tmp_path, ["fast/pos"]), tmp_path / "back")
+    for raw in ("pieces", "back"):
+        assert {families(open_raw(tmp_path / raw))(name) for name in "ab"} == {"run"}

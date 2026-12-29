@@ -20,6 +20,7 @@ import zarr
 from .rawstore import ArrayWriter
 from .rawstore import BLOCK
 from .rawstore import mask_of
+from .rawstore import open_raw
 from .rawstore import PICOSECONDS
 from .rawstore import place_with_gaps
 from .rawstore import plain
@@ -47,6 +48,20 @@ CONSUMED = {"sha256", *MARKERS, *PACKING}
 EPOCH = "1970-01-01T00:00:00Z"
 
 
+def unpacked(x: xr.Variable) -> xr.Variable:
+    """Let xarray unpack a variable, with a scale in FP64 where it is a whole number.
+
+    5000 times 10 does not fit into 16 bits. `True` is as true as `true`.
+    """
+    x = x.copy(deep=False)
+    if "_Unsigned" in x.attrs:
+        x.attrs["_Unsigned"] = str(x.attrs["_Unsigned"]).lower()
+    for key in ("scale_factor", "add_offset"):
+        if np.asarray(x.attrs.get(key)).dtype.kind in "iu":
+            x.attrs[key] = np.float64(np.asarray(x.attrs[key]).item())
+    return xr.decode_cf(xr.Dataset({"x": x}), decode_times=False)["x"].variable
+
+
 def times_of(dataset: xr.Dataset, time: str) -> tuple[np.ndarray, str, float, bool]:
     """Return the times, their unit, what they are rounded to, and if they are dates.
 
@@ -54,7 +69,7 @@ def times_of(dataset: xr.Dataset, time: str) -> tuple[np.ndarray, str, float, bo
     """
     axis = dataset[time].variable
     if any(k in axis.attrs for k in PACKING):
-        axis = xr.decode_cf(xr.Dataset(coords={time: axis}), decode_times=False)[time].variable
+        axis = unpacked(axis)
     rounding = rounding_of(axis.values)
     if axis.dtype.kind in "iuf":
         word, _, since = str(axis.attrs.get("units", "")).partition(" since ")
@@ -85,7 +100,7 @@ def held_as(marker: np.ndarray, dtype: np.dtype, *, signless: bool) -> np.ndarra
     """
     with np.errstate(over="ignore", invalid="ignore"):
         held = marker.astype(dtype)
-    if dtype.kind == "f":
+    if dtype.kind in "fc":
         return held
     return held[(held == marker) | (signless and marker.dtype.kind in "iu" and marker.dtype.itemsize == dtype.itemsize)]
 
@@ -102,12 +117,7 @@ def readings(name: Hashable, x: xr.Variable, shown: np.ndarray | None = None) ->
             if marker.dtype.kind not in "iuf":
                 raise ValueError(f"{name}: {key} is text, and would mark nothing")
             gaps += held_as(marker, x.dtype, signless="_Unsigned" in x.attrs).tolist()
-    if "_Unsigned" in x.attrs:
-        x.attrs["_Unsigned"] = str(x.attrs["_Unsigned"]).lower()
-    for key in ("scale_factor", "add_offset"):
-        if np.asarray(x.attrs.get(key)).dtype.kind in "iu":  # 5000 x 10 does not fit into 16 bits
-            x.attrs[key] = np.float64(np.asarray(x.attrs[key]).item())
-    seen = xr.decode_cf(xr.Dataset({name: x}), decode_times=False)[name]
+    seen = unpacked(x)
     ok = seen.notnull().values & ~np.isin(x.values, np.array(gaps, x.dtype))  # which xarray unpacks first
     values = seen.values if any(k in x.attrs for k in PACKING) else x.values
     unwritten = UNWRITTEN.get(x.dtype.str[1:])
@@ -166,7 +176,7 @@ def notes(x: xr.Variable) -> dict[str, object]:
     moved = {k for k in (*PACKING, *LIMITS) if k in found} if packs else set()
     kept = {k: v for k, v in x.attrs.items() if k not in CONSUMED | moved}
     packed = {f"packed_{k.strip('_')}": found[k] for k in moved}
-    dtype = x.dtype if any(k in x.attrs for k in PACKING) else np.dtype(found.get("dtype", x.dtype))
+    dtype = x.dtype if any(k in x.attrs for k in PACKING) else np.dtype(x.encoding.get("dtype", x.dtype))
     return plain(kept | packed | ({"packed_dtype": dtype.str} if packed else {}))
 
 
@@ -286,6 +296,7 @@ def raw_to_xarray(replica: zarr.Group, group: str) -> xr.Dataset:
     Values are as stored, with their masks, and are not compared with their seals: use
     `rawstore.verify` for that. `to_netcdf` and the like work from here.
     """
+    replica = open_raw(replica)
     node, clock = replica[group], replica.attrs
     for name in node.array_keys():
         mask_of(replica, f"{group}/{name}")  # raises if it is lost

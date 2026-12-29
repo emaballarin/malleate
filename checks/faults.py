@@ -495,7 +495,7 @@ FAULTS = [
     ("edit.py", "else ~np.isnan(y) | wide\n", "else ~np.isnan(y)\n", "derive: diverged result taken for a gap"),
     (
         "edit.py",
-        "                check_steps_alone(name, alone, y[half:], largest)\n",
+        "                check_steps_alone(name, alone, y[half:], varies)\n",
         "                pass\n",
         "derive: steps mixed",
     ),
@@ -744,7 +744,7 @@ FAULTS = [
         "            if False:\n",
         "PLUMED: comment inside a value",
     ),
-    ("cf.py", '    if dtype.kind == "f":\n        return held\n', "", "CF: marker in FP64"),
+    ("cf.py", '    if dtype.kind in "fc":\n        return held\n', "", "CF: marker in FP64"),
     ("cf.py", "    if unwritten is not None and (seen", "    if False and (seen", "CF: rows nobody wrote"),
     ("cf.py", "    if any(k in axis.attrs for k in PACKING):\n", "    if False:\n", "CF: packed times"),
     (
@@ -795,8 +795,8 @@ FAULTS = [
     ),
     (
         "edit.py",
-        '    run = replica.attrs.get("cut_from", {}).get("run", replica.basename)\n',
-        "    run = replica.basename\n",
+        '    run = replica.attrs.get("cut_from", {}).get("run", name)\n',
+        "    run = name\n",
         "cut: piece of a piece forgets its run",
     ),
     (
@@ -823,12 +823,7 @@ FAULTS = [
         "            if writer is None:",
         "derive: last block unchecked",
     ),
-    (
-        "edit.py",
-        "        spread = np.abs(np.where(some, y - y.sum(0) / np.maximum(some.sum(0), 1), 0)).max(0, initial=0)\n",
-        "        spread = np.abs(np.where(some, y - y.sum(0) / np.maximum(some.sum(0), 1), 0)).max(initial=0)\n",
-        "derive: tolerance of the largest channel",
-    ),
+    ("edit.py", "ALIKE * spread_of(y)", "ALIKE * spread_of(y).max()", "derive: tolerance of the largest channel"),
     ("edit.py", "else ~np.isnan(y) | wide\n", "else np.isfinite(y) | wide\n", "derive: infinity taken for a gap"),
     ("edit.py", "    size = max(4, BLOCK // row)", "    size = max(1, BLOCK // row)", "derive: blocks of one step"),
     (
@@ -915,7 +910,7 @@ FAULTS = [
     ),
     (
         "trajectory.py",
-        "    told = [t0, np.rint(start / lap) * lap]\n",
+        "    told = [t0 + np.rint((start - t0) / lap) * lap, np.rint(start / lap) * lap]\n",
         "    told = [np.rint(start / lap) * lap]\n",
         "trajectory: start of the replica not used",
     ),
@@ -956,16 +951,11 @@ FAULTS = [
         "CF: packing of decoded data not noted",
     ),
     ("edit.py", "ROUNDING = 16 ", "ROUNDING = 4096 ", "derive: tolerance too wide"),
+    ("edit.py", "ALIKE * spread_of(y) + ROUNDING * rounding", "ALIKE * spread_of(y)", "derive: rounding refused"),
     (
         "edit.py",
-        "ALIKE * spread + ROUNDING * eps * np.maximum(np.abs(y).max(0, initial=0), largest)",
-        "ALIKE * spread",
-        "derive: rounding refused",
-    ),
-    (
-        "edit.py",
-        '        wide = np.result_type(y, "f8")  #',
-        "        wide = y.dtype  #",
+        'x = np.where(some, x, 0).astype(np.result_type(x, "f8"))',
+        "x = np.where(some, x, 0)",
         "derive: tolerance summed in FP16",
     ),
     (
@@ -1018,11 +1008,67 @@ FAULTS = [
     ("trajectory.py", 'if hasattr(atoms, "bonds") else np.empty((0, 2), "i8")', "", "trajectory: ions refused"),
     (
         "trajectory.py",
-        "    told = [t0, np.rint(start / lap) * lap]\n",
-        "    told = [np.rint(start / lap) * lap, t0]\n",
+        "    told = [t0 + np.rint((start - t0) / lap) * lap, np.rint(start / lap) * lap]\n",
+        "    told = [np.rint(start / lap) * lap, t0 + np.rint((start - t0) / lap) * lap]\n",
         "trajectory: small start passed over",
     ),
     ("cf.py", 'signless="_Unsigned" in x.attrs', "signless=True", "CF: sign of a marker ignored"),
+    (
+        "edit.py",
+        'eps * largest + min(eps, np.finfo("f4").eps) * varies',
+        "eps * largest",
+        "derive: sums that cancel refused",
+    ),
+    (
+        "edit.py",
+        "varies = max(float(spread_of(b).max()) for b in parts)",
+        "varies = max(float(np.abs(np.where(np.isfinite(b), b, 0)).max()) for b in parts)",
+        "derive: size of an input excuses mixing",
+    ),
+    (
+        "edit.py",
+        '{*reopened(replica).attrs.get("arrays", [])}',
+        '{*replica.attrs.get("arrays", [])}',
+        "derive: loss unknown to an older handle",
+    ),
+    (
+        "edit.py",
+        "group = open_raw(replica[parent]) if",
+        "group = replica[parent] if",
+        "derive: stale listing of the group",
+    ),
+    (
+        "edit.py",
+        'replica.basename or str(replica.store).rstrip("/)>").rpartition("/")[2]',
+        "replica.basename",
+        "cut: replica that is a store of its own has no name",
+    ),
+    ("rawstore.py", "        node = open_raw(node)\n", "", "verify: attributes of an older handle"),
+    ("cf.py", "    replica = open_raw(replica)\n    node, clock", "    node, clock", "view: lost mask, older handle"),
+    (
+        "cf.py",
+        'np.dtype(x.encoding.get("dtype", x.dtype))',
+        'np.dtype(found.get("dtype", x.dtype))',
+        "CF: attribute called dtype",
+    ),
+    (
+        "cf.py",
+        'if dtype.kind in "fc":\n        return held',
+        'if dtype.kind == "f":\n        return held',
+        "CF: marker of complex data",
+    ),
+    (
+        "cf.py",
+        "        axis = unpacked(axis)\n",
+        "        axis = xr.decode_cf(xr.Dataset(coords={time: axis}), decode_times=False)[time].variable\n",
+        "CF: scale of a time axis overflows",
+    ),
+    (
+        "trajectory.py",
+        "    told = [t0 + np.rint((start - t0) / lap) * lap, np.rint(start / lap) * lap]\n",
+        "    told = [t0, np.rint(start / lap) * lap]\n",
+        "trajectory: laps beside a start",
+    ),
 ]
 
 

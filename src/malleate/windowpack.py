@@ -335,7 +335,7 @@ def pack_replica(replica: zarr.Group, files: Path, spec: dict) -> dict[str, obje
         }
         publish(facts, lambda f: f.write(json.dumps(found).encode()))
     clock = {k: replica.attrs[k] for k in ("dt", "dt_unit", "t0") if k in replica.attrs}
-    if run := replica.attrs.get("cut_from", {}).get("run"):  # what `families` goes by
+    if (run := replica.attrs.get("cut_from", {}).get("run")) is not None:  # what `families` goes by
         clock["run"] = run
     return {"file": path.name} | json.loads(facts.read_text()) | clock
 

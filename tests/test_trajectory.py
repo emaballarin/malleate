@@ -552,6 +552,10 @@ def test_a_small_start_is_kept_in_a_long_run() -> None:
     steps = 50_000_000 + 5000 * np.arange(5)
     times = (0.01 + steps * 0.002).astype("f4").astype("f8")
     np.testing.assert_allclose(clock_of(times, steps, 0.002, 0.01)[0], 0.01 + steps * 0.002, rtol=1e-14)
+    whole = 2**32 + steps  # the counter has 32 bits, and starts again after 8.6 us
+    for t0 in (0.01, 1000):
+        times = (t0 + whole * 0.002).astype("f4").astype("f8")
+        np.testing.assert_allclose(clock_of(times, steps, 0.002, t0)[0], t0 + whole * 0.002, rtol=1e-14)
 
 
 def test_ions_need_no_bonds(tmp_path: Path) -> None:

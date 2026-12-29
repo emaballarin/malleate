@@ -38,7 +38,7 @@ from .windowpack import check
 from .windowpack import EXACT
 
 ALIKE = 1e-3  # of what a channel varies: how closely a block and its half must agree
-ROUNDING = 16  # units in the last place of the largest number in or out, on top
+ROUNDING = 16  # units in the last place, on top
 OWN = {"complete", "arrays"}  # attributes that every replica gets for itself
 OF_THE_WHOLE = {"absent_rows"}  # attributes of a group that are false of a part of it
 
@@ -114,8 +114,9 @@ def cut(
         spans[name] = start, stop
 
     groups = {path_in(replica, g): g for g in members_of(replica) if isinstance(g, zarr.Group)}
-    run = replica.attrs.get("cut_from", {}).get("run", replica.basename)
-    origin = {"replica": replica.basename, "run": run, "fingerprint": fingerprint(replica)}
+    name = replica.basename or str(replica.store).rstrip("/)>").rpartition("/")[2]  # a store of its own
+    run = replica.attrs.get("cut_from", {}).get("run", name)
+    origin = {"replica": name, "run": run, "fingerprint": fingerprint(replica)}
     step = {k: replica.attrs[k] for k in ("dt", "dt_unit")}
     with ExitStack() as stack:
         targets = {}
@@ -234,12 +235,12 @@ def derive(
     clear_unfinished(replica, name, replace_unfinished=replace_unfinished)
     clock, steps = shared_clock(replica, inputs)
     created = next((p for p in accumulate(parent.split("/"), "{}/{}".format) if p not in replica), None)
-    group = replica[parent] if created is None else replica.create_group(parent, attributes=clock)
+    group = open_raw(replica[parent]) if created is None else replica.create_group(parent, attributes=clock)
     if clock_of(group) != tuple(clock.values()):
         raise ValueError(f"{name}: {parent} runs on another clock than {list(inputs)}, name another group")
 
     origin = {"derived_from": {v: seal_of(replica[v]) for v in inputs}}
-    masked, listed = f"{name}_ok", {*open_raw(replica).attrs.get("arrays", [])}
+    masked, listed = f"{name}_ok", {*reopened(replica).attrs.get("arrays", [])}
     try:
         writer, seen = None, 0
         for blocks, whole in read_together(replica, inputs, steps):
@@ -247,13 +248,13 @@ def derive(
             # before the function sees the block, and in copies: it may change its input, and reuse its output
             if writer is None or seen == steps:
                 parts = [b[half:].copy() for b in blocks]
-                largest = max(float(np.abs(np.where(np.isfinite(b), b, 0)).max()) for b in parts)
+                varies = max(float(spread_of(b).max()) for b in parts)
                 alone = np.array(function(*parts))
             y = np.asarray(function(*blocks))
             if y.shape[:1] != whole.shape:
                 raise ValueError(f"{name}: the function returned shape {y.shape} for {len(whole)} steps")
             if alone is not None:
-                check_steps_alone(name, alone, y[half:], largest)
+                check_steps_alone(name, alone, y[half:], varies)
             if writer is None:
                 same = y.shape[1:] == blocks[0].shape[1:]
                 names = dimensions or (replica[inputs[0]].metadata.dimension_names if same else None)
@@ -275,6 +276,11 @@ def derive(
         raise
 
 
+def reopened(replica: zarr.Group) -> zarr.Group:
+    """Open a replica once more, with the attributes that are stored now."""
+    return zarr.open_group(replica.store, path=replica.path, mode="r+", use_consolidated=False)
+
+
 def list_arrays(
     replica: zarr.Group, add: AbstractSet[str] = frozenset(), remove: AbstractSet[str] = frozenset()
 ) -> None:
@@ -283,7 +289,7 @@ def list_arrays(
     It is read again first, and nothing else that this handle remembers is written: another
     handle may have changed the attributes since it was opened.
     """
-    now = zarr.open_group(replica.store, path=replica.path, mode="r+", use_consolidated=False)
+    now = reopened(replica)
     if "arrays" in now.attrs:
         held = sorted({*now.attrs["arrays"], *add} - remove)
         if held != now.attrs["arrays"]:
@@ -340,22 +346,31 @@ def read_together(
         yield blocks, whole
 
 
-def check_steps_alone(name: str, alone: np.ndarray, y: np.ndarray, largest: float) -> None:
+def spread_of(x: np.ndarray) -> np.ndarray:
+    """Return how far each channel gets from its mean over the steps, in FP64: FP16 cannot hold a sum."""
+    some = np.isfinite(x)
+    x = np.where(some, x, 0).astype(np.result_type(x, "f8"))
+    return np.abs(np.where(some, x - x.sum(0) / np.maximum(some.sum(0), 1), 0)).max(0, initial=0)
+
+
+def check_steps_alone(name: str, alone: np.ndarray, y: np.ndarray, varies: float) -> None:
     """Refuse a function whose steps depend on their neighbours: its result would depend on the blocks.
 
     `alone` is the result for the second half of a block, and `y` that half of the result.
-    They may differ by a small part of what each channel varies, and by rounding, which goes
-    by the largest number in the channel or, as in sums that cancel, among the inputs.
+    They may differ by a small part of what each channel varies, and by rounding. That goes
+    by the largest number in the channel and, for sums that cancel, by how much the inputs
+    vary. Their size would excuse too much: Unix time in FP32 is good to 128 s.
     """
     if alone.shape != y.shape or y.dtype.kind not in "fc":
         same = np.array_equal(alone, y)
     else:
         some, eps = np.isfinite(y), np.finfo(y.dtype).eps
-        same = np.array_equal(some, np.isfinite(alone))
-        wide = np.result_type(y, "f8")  # FP16 cannot hold a sum over many steps
-        alone, y = (np.where(some, v, 0).astype(wide) for v in (alone, y))
-        spread = np.abs(np.where(some, y - y.sum(0) / np.maximum(some.sum(0), 1), 0)).max(0, initial=0)
-        allowed = ALIKE * spread + ROUNDING * eps * np.maximum(np.abs(y).max(0, initial=0), largest)
-        same = same and (np.abs(alone - y) <= allowed).all()
+        largest = np.abs(np.where(some, y, 0)).max(0, initial=0).astype("f8")
+        apart = np.abs(np.where(some, alone, 0).astype(np.result_type(y, "f8")) - np.where(some, y, 0))
+        rounding = eps * largest + min(eps, np.finfo("f4").eps) * varies
+        same = np.array_equal(some, np.isfinite(alone)) and (apart <= ALIKE * spread_of(y) + ROUNDING * rounding).all()
     if not same:
-        raise ValueError(f"{name}: steps depend on their neighbours, so the result would depend on how it is read")
+        raise ValueError(
+            f"{name}: steps depend on their neighbours, so the result would depend on how it is read. "
+            "Or it rounds coarsely, as a sum of very many numbers does: compute it in FP64"
+        )

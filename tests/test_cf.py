@@ -1,5 +1,6 @@
 """Check datasets under CF conventions, on made-up ones and on a real buoy."""
 
+import shutil
 from pathlib import Path
 
 import netCDF4
@@ -241,6 +242,12 @@ def test_a_packed_time_axis_is_unpacked(tmp_path: Path) -> None:
     with new_replica(tmp_path / "raw", "r", dt=10, dt_unit="s") as replica:
         xarray_to_raw(series(np.arange(4.0), np.arange(4), attrs), replica)
     assert replica["signals"].attrs["every"] == 1
+    with new_replica(tmp_path / "raw", "wide", dt=60, dt_unit="s") as replica:  # 72,000 s do not fit into 16 bits
+        xarray_to_raw(
+            series(np.arange(4.0), np.arange(4, dtype="i2") * 400, {"units": "s", "scale_factor": np.int16(60)}),
+            replica,
+        )
+    assert replica["signals"].attrs["every"] == 400
     with pytest.raises(ValueError, match="not a step"), new_replica(tmp_path / "raw", "q", dt=4, dt_unit="s") as bad:
         xarray_to_raw(series(np.arange(4.0), np.arange(4), attrs), bad)
 
@@ -366,6 +373,7 @@ def test_what_a_mask_hides_need_not_be_valid(tmp_path: Path, x: np.ndarray, attr
         (np.array([10, -1, 100], "i1"), {"missing_value": np.int8(-1), "_Unsigned": "true"}, [10, 100]),
         (np.array([10, -1, 100], "i1"), {"missing_value": np.uint8(255), "_Unsigned": "true"}, [10, 100]),
         (np.array([10.0, -99.9, 30]), {"missing_value": -99.9, "scale_factor": np.float32(0.5)}, [5, 15]),
+        (np.array([10, -99.9, 30], "c8"), {"missing_value": -99.9}, [10, 30]),
         (
             np.array([100, 2**32 - 1_312_796_539, 300], "u4"),
             {"_FillValue": np.int32(-1_312_796_539), "_Unsigned": "false", "scale_factor": np.float32(0.01)},
@@ -404,3 +412,21 @@ def test_a_view_misses_a_lost_mask(tmp_path: Path) -> None:
     del replica["signals/x_ok"]
     with pytest.raises(ValueError, match="x_ok is lost"):
         raw_to_xarray(replica, "signals")
+
+
+def test_a_view_through_an_old_listing_misses_a_lost_mask(tmp_path: Path) -> None:
+    """Consolidated metadata still name it."""
+    data = series(np.array([3, 0, 5]))
+    data["x_ok"] = ("time", np.array([True, False, True]))
+    load(data, tmp_path / "raw")
+    zarr.consolidate_metadata(tmp_path / "raw")
+    shutil.rmtree(tmp_path / "raw/r/signals/x_ok")
+    with pytest.raises(ValueError, match="x_ok is lost"):
+        raw_to_xarray(zarr.open_group(tmp_path / "raw")["r"], "signals")
+
+
+def test_an_attribute_may_be_called_dtype(tmp_path: Path) -> None:
+    """Some files say `REAL` there, which is no dtype of NumPy."""
+    replica = load(series(np.array([1, 2], "i2"), dtype="REAL", scale_factor=0.5), tmp_path / "raw")
+    assert replica["signals/x"].attrs["dtype"] == "REAL" and replica["signals/x"].attrs["packed_dtype"] == "<i2"
+    load(series(np.array([1.0, 2.0]), dtype="REAL"), tmp_path / "raw2")
