@@ -40,9 +40,7 @@ for name, box in boxes.items():
     images, _ = nearest_images(moves, box)
     base = np.rint(moves)
     apart = np.stack([np.linalg.norm((moves - base - f) @ box, axis=1) for f in far], 1).min(1)
-    wrong, rounded = (
-        int((np.linalg.norm((moves - i) @ box, axis=1) > apart + 1e-9).sum()) for i in (images, base)
-    )
+    wrong, rounded = (int((np.linalg.norm((moves - i) @ box, axis=1) > apart + 1e-9).sum()) for i in (images, base))
     worst = max(worst, wrong)
     if not name.startswith("random") or wrong:
         print(f"  {name:22s} this search {wrong:6d}   rounding alone {rounded:6d}")

@@ -1,26 +1,47 @@
-# Array data: formats, layout and tools
+# malleate
 
-29/12/2026, format 2. How to store multi-dimensional research data, from raw recordings to random training batches, with the scripts that do it and the measurements behind each choice.
+29/12/2026, pack format 3. Array datasets for research: molecular dynamics, robots, sensors, weather. Record or import runs, reshape them, and draw random training windows. This file says how the data are stored and why, with the measurements behind each choice.
 
 **In one line:** Zarr v3 is the raw archive and the interchange format, local or on S3. Safetensors is the memory-mapped training copy. Windows are indices computed on the fly, never stored.
 
+```python
+from malleate import Recorder, Windows, build_pack, cut, new_replica
+
+with new_replica("raw.zarr", "run1", dt=2, dt_unit="ms") as run:  # all or nothing
+    with Recorder(run, "signals") as log:
+        for state, action in simulation:
+            log.add(state=state, action=action)
+cut(run, "raw.zarr", {"early": (0, 4000), "late": (5000, None)})  # steps
+pack = build_pack("raw.zarr", "packs", ["signals/state"], replicas=["early", "late"])
+batch = Windows(pack, ["early"], n=3, lag=10)[[0, 7, 42]]  # .x, .ok, .replica, .start
+```
+
 | File | What it is for |
 |---|---|
-| `rawstore.py` | Writes, seals and verifies raw stores |
-| `windowpack.py` | Packs a raw store into memory-mapped files and samples windows from them |
-| `configs.py` | Simulation inputs and splits as dataclasses and JSON |
-| `colvar.py` | PLUMED COLVAR files to raw and back |
-| `trajectory.py` | GROMACS trajectories to raw, and back as `.xtc` |
-| `episodes.py` | LeRobot datasets to raw |
-| `cf.py` | xarray datasets to raw, by the CF rules, and a view of raw as one |
-| `hdf5.py` | Arrays of any HDF5 file, such as a saved MuJoCo run, to raw |
-| `time_batches.py` | Times a pack on the disk it will be used from |
-| `test_*.py`, `reference/` | 305 tests, and the small recordings they use |
-| `checks/` | The scripts behind the measurements here, with their output in `checks/results/` |
+| `DATASETS.md` | Making and reshaping datasets: record, cut, derive, copy, split |
 | `SIMULATION.md` | GROMACS and PLUMED files: what each is for, and how it enters and leaves |
 | `SENSORS.md` | Robot and sensor recordings: LeRobot, xarray and HDF5 |
-| `ENVIRONMENT.md`, `constraints.txt` | What to install, and the versions tested |
-| `HANDOVER.md` | What changed, why, and what is left to implement |
+| `ENVIRONMENT.md` | What to install, and the versions tested |
+| `NOTES.md`, `HANDOVER.md` | The log since 29/12/2026, and the hand-over it started from |
+
+| Module of `malleate` | What it does |
+|---|---|
+| `rawstore` | Writes, seals, verifies and archives raw stores |
+| `windowpack` | Packs a raw store into memory-mapped files and samples windows from them |
+| `edit` | Cuts and copies replicas, and derives variables |
+| `record` | Records any simulator or robot, step by step |
+| `configs` | Simulation inputs and splits as dataclasses and JSON |
+| `dynamics` | Runs an OpenMM simulation straight into raw |
+| `trajectory` | GROMACS trajectories to raw, and back as `.xtc` |
+| `colvar` | PLUMED COLVAR files to raw and back |
+| `episodes` | LeRobot datasets to raw |
+| `cf` | xarray datasets to raw, by the CF rules, and a view of raw as one |
+| `hdf5` | Arrays of any HDF5 file, such as a saved MuJoCo run, to raw |
+| `time_batches` | Times a pack on the disk it will be used from |
+
+The core (`import malleate`) needs NumPy, Zarr, `numcodecs[pcodec]` and `msgspec`. Each converter brings its own dependency, as an extra: `malleate[simulation]`, `[openmm]`, `[recordings]`, `[s3]`, `[train]`, or `[all]`. From the shell: `malleate show`, `verify`, `archive`, `trajectory` and `time`; without installing, `python -m malleate` with `src` on the path.
+
+`tests/` holds TESTCOUNT tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
 
 ## 1. Which format
 
@@ -46,25 +67,21 @@ Raw holds everything, in the dtype it was recorded in. It is written once and ne
 
 ```
 raw.zarr/
-  REPLICA/                 dt, dt_unit, t0, complete; system, condition, label
+  REPLICA/                 dt, dt_unit, t0, complete, arrays; system, condition, label
     GROUP/                 every, offset (default 1, 0): the clock its variables share
       VARIABLE             time first; sha256; units, reduce, range; NaN where missing
-      VARIABLE_ok          bool, only if readings are missing
+      VARIABLE_ok          bool, only if readings are missing; may lack the last axes
     inputs/                small files kept as they are, byte for byte
 splits/v1.json             train / eval / test: lists of replica names
 packs/                     derived, safe to delete
 ```
 
 ```python
-from rawstore import new_replica, write_array
+from malleate.rawstore import new_replica, write_array
 
-accel, ok, volts = (
-    load_trial()
-)  # (time, sensor, axis) with NaN; (time, sensor); (time/10,)
+accel, ok, volts = load_trial()  # (time, sensor, axis) with NaN; (time, sensor); (time/10,)
 
-with new_replica(
-    "raw.zarr", "robot1_trial3", dt=1, dt_unit="ms", system="robot1"
-) as trial:
+with new_replica("raw.zarr", "robot1_trial3", dt=1, dt_unit="ms", system="robot1") as trial:
     imu = trial.create_group("imu")
     write_array(imu, "accel", accel, units="m/s2", reduce="mean")
     write_array(imu, "accel_ok", ok)
@@ -72,12 +89,13 @@ with new_replica(
     write_array(power, "volts", volts, units="V", reduce="mean")
 ```
 
-- **Time** is an integer step. `dt`, its unit, and `t0` if step 0 is not at time 0, belong to the replica; do not store a time vector. A store may mix time steps, a `Windows` may not.
+- **Time** is an integer step. `dt`, its unit, and `t0` if step 0 is not at time 0, belong to the replica; do not store a time vector. A store may mix time steps, a `Windows` may not, beyond differences of 0.1%.
 - **Slower variables** get their own group, for example `every=10`. Do not pad them with NaN. Series in one group have one length.
 - **Every array names its axes.** The writer calls the first one `time`. For an array that does not change in time, pass `dimensions=("atom",)` or the like: it cannot be packed. xarray opens any group on these names: `xr.open_zarr(raw, group="robot1_trial3/imu", consolidated=False)`.
 - **Splits** are lists of replica names in a file, not folders. Windows never cross replicas, so splitting by replica prevents overlap between sets. `Splits` in `configs.py` reads the file and refuses a replica listed twice. It is JSON because YAML turns names such as `001` or `1_0` into numbers.
-- **Files worth keeping**, such as the configuration of a run: `write_file(group, path)`, and `read_file(array)` to get the same bytes back.
-- **All or nothing:** an error inside `new_replica` removes the replica. A killed process leaves one without `complete`, which nothing will pack; pass `replace_unfinished=True` to write it again.
+- **Files worth keeping**, such as the configuration of a run: `write_file(group, path)`, and `read_file(array)` to get the same bytes back. An empty file cannot be kept.
+- **All or nothing:** an error inside `new_replica` removes the replica. A killed process leaves one without `complete`, which nothing will pack; pass `replace_unfinished=True` to write it again. The same goes for files that a killed deletion left under the name.
+- **One file per store:** `archive("raw.zarr", "raw.zip")` writes a finished store as one file, which every reader here takes in place of the store. Use it for many short replicas, which take about a dozen files each.
 - **Larger than memory:** `ArrayWriter(group, name, shape, dtype, attributes)` takes blocks of any length through `append`, then `close`. `write_series` reads from a source block by block, and writes the mask if there are gaps.
 - **On S3:** use `"s3://bucket/raw.zarr"` in place of the path. Credentials and endpoint come from the usual `AWS_*` variables. For other options, open the group with `zarr.open_group` and pass that.
 
@@ -86,8 +104,8 @@ with new_replica(
 Every array carries the SHA-256 of its dtype, shape and contents. The digest does not depend on chunks, codec, dates or location, so a copy, a download or a re-encoded store keeps it.
 
 - **`build_pack`** compares the seal with what it reads, and stops on a difference.
-- **`python rawstore.py raw.zarr`** checks a whole store, for example after copying it to or from a bucket.
-- **`seal(node)`** adds seals to arrays written by other means.
+- **`malleate verify raw.zarr`** checks a whole store, for example after copying it to or from a bucket. A finished replica lists its `arrays`, so one that is missing is reported, as are unfinished replicas. A replica that is gone as a whole leaves no trace: compare the number that the command prints. Arrays added to a finished replica are listed by `derive`, not by `write_array`.
+- **`seal(node)`** adds seals to arrays written by other means. It refuses chunks that hold only the fill value: Zarr leaves those out by default, and then they look like lost ones.
 - **Not covered:** attributes such as `units`, and an edit made after a pack was built, until the next verification.
 
 ### What the writer sets
@@ -95,29 +113,30 @@ Every array carries the SHA-256 of its dtype, shape and contents. The digest doe
 | Setting | Reason |
 |---|---|
 | Chunks of 4 MiB, all channels together | A chunk is the smallest unit Zarr can read |
-| Shards of 128 MiB | Few files; one shard is held in memory while writing |
+| Shards of 128 MiB | Few files. Writing takes the memory of a few shards: 421 MiB were measured |
 | `PCodec` for floats and integers of 2 bytes or more | Smallest lossless option tested for FP32. It rejects 1-byte types, which get Zstd |
 | CRC32C, or the Zstd checksum, on every array | Turns corruption into an error |
-| Fill value NaN for floats, `True` for masks | A lost chunk never looks like data, even to a reader with default settings |
+| Fill value NaN for floats | A lost chunk of floats never looks like data, even to a reader with default settings. Integers read as 0 there, and masks as `True` |
 | `write_empty_chunks` | Keeps "never written" distinct from "all equal to the fill value" |
 | Strict reads, set in the code | A lost chunk raises. No environment variable is needed |
 
 The chunk and shard sizes are sensible defaults, not measured optima.
 
-**Portability.** `PCodec` is stored as `numcodecs.pcodec`, which is not in the core Zarr v3 specification. zarr-python reads it with `numcodecs[pcodec]` installed; the Rust library zarrs [lists it as experimental](https://docs.rs/crate/zarrs/latest/source/doc/status/codecs.md). For a bucket meant for other tools, re-encode with byte shuffle and Zstd: 2.0× to 2.4× larger on MD positions, with the same seals.
+**Portability.** `PCodec` is stored as `numcodecs.pcodec`, which is not in the core Zarr v3 specification. zarr-python reads it with `numcodecs[pcodec]` installed; the Rust library zarrs [lists it as experimental](https://docs.rs/crate/zarrs/latest/source/doc/status/codecs.md). For a bucket meant for other tools, `cut(replica, target, {name: (0, None)}, portable=True)` re-encodes with byte shuffle and Zstd: 2.0× to 2.4× larger on MD positions, with the same seals.
 
 ## 3. Packs and windows
 
 ```python
 import grain
 
-from windowpack import Windows, build_pack, statistics
+from malleate.windowpack import Windows, build_pack, statistics
 
 pack = build_pack("raw.zarr", "packs", ["imu/accel"])
 train = Windows(pack, train_replicas, n=3, lag=100)
 mean, std = statistics(pack, train_replicas)["imu/accel"]  # per channel, FP64
 batches = (
-    grain.MapDataset.range(len(train))
+    grain.MapDataset
+    .range(len(train))
     .seed(master_seed)
     .shuffle()
     .batch(256, drop_remainder=True)
@@ -137,7 +156,7 @@ packs/
   files/REPLICA-KEY.json              SHA-256 and size of that file
 ```
 
-`KEY` hashes what decides the file: the seals of the variables and masks it uses, their clock and averaging rules, the settings, and `PACK_FORMAT`. So:
+`KEY` hashes what decides the file, whose tensors are in alphabetical order: the seals of the variables and masks it uses, their clock and averaging rules, the settings, and `PACK_FORMAT`. So:
 
 - **Adding a replica** packs that replica only. **Adding an unused mask or variable** packs nothing.
 - **A copy of the raw store**, local or on S3, gives the same pack.
@@ -149,8 +168,8 @@ packs/
 | `every`, `offset` | The pack's clock. Must be a multiple of every variable's own `every` |
 | `average` | Average the first this many base steps of each `every`; 1 keeps a single step |
 | `mask` | Also apply `VARIABLE_MASK`, on top of `VARIABLE_ok` |
-| `min_block` | Fraction of an average that must be present, default 0.5. 0 needs one reading |
-| `dtype` | `"<f4"` by default, or `"<f8"`. Integers it would round and values it would overflow are refused |
+| `min_block` | Fraction of an average that must be present, default 0.5. 0 needs one reading, which for `last` is the last one |
+| `dtype` | `"<f4"` by default, or `"<f8"`. Integers it would round and values it would overflow are refused, and so are complex numbers: store their parts |
 
 | Argument of `Windows` | Meaning |
 |---|---|
@@ -159,10 +178,10 @@ packs/
 | `pad` | Allow replicas of different shapes; padding is 0 in `x` and `False` in `ok` |
 | `prefetch` | For packs larger than memory: request all rows of a batch at once |
 
-- **Pack that fits in memory:** run `python windowpack.py packs/HASH` once before training. It checks every SHA-256 and leaves the pack cached. Leave `prefetch` off.
+- **Pack that fits in memory:** run `malleate verify packs/HASH` once before training. It checks every SHA-256 and leaves the pack cached. Leave `prefetch` off.
 - **Memory:** clean data needs no stored index. Worker processes share one copy of the pack.
 - **Mixed clocks:** to combine positions with velocities saved every 10 steps, build the pack with `every=10`.
-- **Statistics** come from moments stored per replica, so any split is a merge and nothing is reread. Pass training replicas only.
+- **Statistics** come from moments stored per replica, so any split is a merge and nothing is reread. Pass training replicas only. A channel that was never read gets NaN.
 - **Clean up:** delete `packs/` whole. After a killed build, `packs/files/*.partial` can go once no build is running.
 
 ### Averaging
@@ -194,7 +213,7 @@ batch.x["imu/accel"]  # 0 where missing
 batch.ok["imu/accel"]  # False where missing; use it to mask the loss
 ```
 
-- **No mask means complete.** Packing checks this, and any value that is not finite stops the build with its step number.
+- **No mask means complete.** Packing checks this, and any value it uses that is not finite stops the build with its base step. So does a mask that the replica lists and that is gone.
 - **Zeros, not NaN, in `x`:** a NaN gives NaN gradients even where the loss masks it out.
 - **Scattered failures need `min_present=0`.** With 1% of readings missing across 100 channels, only 4.9% of triplets are complete.
 - **Deliberate gaps** go in a named mask in raw, such as `accel_drop30`, selected with `mask="drop30"`. The clean values stay available as ground truth.
@@ -205,9 +224,7 @@ import zarr
 
 keep = np.random.default_rng(gap_seed).random(ok.shape) > 0.3
 write_array(zarr.open_group("raw.zarr")["robot1_trial3/imu"], "accel_drop30", keep)
-gappy = build_pack(
-    "raw.zarr", "packs", ["imu/accel"], mask="drop30", replicas=["robot1_trial3"]
-)
+gappy = build_pack("raw.zarr", "packs", ["imu/accel"], mask="drop30", replicas=["robot1_trial3"])
 ```
 
 ## 4. Skip or average
@@ -216,7 +233,7 @@ For $x_{t+1} = A x_t + w_t$, keeping every $k$-th step gives a system with opera
 
 $$y_{j+1} = A^k y_j + e_j, \qquad \mathbb{E}[e_j y_j^\top] \neq 0, \qquad \mathbb{E}[e_{j+1} y_j^\top] = 0.$$
 
-With $C_\ell = \mathbb{E}[y_{j+\ell}\, y_j^\top]$, every loss that predicts the next step converges to $C_1 C_0^{-1}$, which is not $A^k$. The third relation gives an estimator that is: $A^k = C_2 C_1^{-1}$.
+With $C_\ell = \mathbb{E}[y_{j+\ell}\, y_j^\top]$ of centred data, every squared-error loss that predicts the next step converges to $C_1 C_0^{-1}$, which is not $A^k$. The third relation gives an estimator that is: $A^k = C_2 C_1^{-1}$.
 
 Scalar case, with $k = 100$ steps equal to one correlation time (true value 0.368). `m` is the `average` argument:
 
@@ -236,10 +253,11 @@ Scalar case, with $k = 100$ steps equal to one correlation time (true value 0.36
 | Data | Goal | Do |
 |---|---|---|
 | Clean | Any | Skip: `average=1` |
-| Noisy | Estimate an operator | `average=every`, then $C_2 C_1^{-1}$ on triplets |
+| Noisy | Estimate an operator | Centre the data, `average=every`, then $C_2 C_1^{-1}$ on triplets |
 | Noisy | Train with a prediction or rollout loss | A short average, `average` well below `every` |
 
-- **Length of a short average.** It trades the bias of averaging, about $m/3\tau$, against the shrinkage from noise, about $r/m$, where $\tau$ is the correlation time in steps and $r$ the noise-to-signal variance ratio. They cancel near $m = \sqrt{3 r \tau}$, within 1.3 steps of the measured crossing in all 8 noisy rows of `checks/results/averaging.txt`. That is a cancellation for one time scale, not a correction: with several, sweep `average`.
+- **Centring matters** for $C_2 C_1^{-1}$: with a mean of 5 standard deviations left in, its error was 114%, against 1.6% (`reviews/2026-12-29_ad9/core.txt`, 19).
+- **Length of a short average.** It trades the bias of averaging, about $m/3\tau$, against the shrinkage from noise, about $r/m$, where $\tau$ is the correlation time in steps and $r$ the noise-to-signal variance ratio. They cancel near $m = \sqrt{3 r \tau}$, within 1.1 steps of the measured crossing in all 8 noisy rows of `checks/results/averaging.txt`. That is a cancellation for one time scale, not a correction: with several, sweep `average`.
 - **As a training loss**, $\lVert \hat C_2 - F \hat C_1 \rVert^2$ on one mini-batch is itself biased. In a 2-D system its error was 6.4% at batch 16 and 1.0% at batch 256. Multiplying the residuals of two half-batches instead gave 0.9% at both.
 - **Non-linear encoders:** the encoding of an average is not the average of encodings, so none of this carries over to averaged inputs. Untested here.
 
@@ -250,13 +268,14 @@ Zarr is the hub. Every outside format converts to raw and back, never straight t
 | Pair | To raw | From raw |
 |---|---|---|
 | Pack (safetensors) | `pack_to_raw` | `build_pack` |
+| OpenMM, while it runs | `openmm_to_raw` | None: it is a simulation, not a file. `raw_to_xtc` gives one |
 | PLUMED COLVAR | `colvar_to_raw` | `raw_to_colvar` |
 | GROMACS `.xtc`, `.trr` | `trajectory_to_raw` | `raw_to_xtc`; no way back to `.trr` |
 | xarray `Dataset`, netCDF under CF | `xarray_to_raw` | `raw_to_xarray`, or `xr.open_zarr` on the store itself |
 | LeRobot dataset | `lerobot_to_raw` | None: raw lacks the video, tasks and statistics it needs |
 | HDF5 of any layout | `hdf5_to_raw` | None: there is no layout to aim at. netCDF-4, through xarray, is HDF5 |
 
-`SIMULATION.md` defines the two simulation pairs, `SENSORS.md` the last three. A format without a converter comes in through an xarray `Dataset`. Velocities and forces have no way back, since `.xtc` cannot hold them; COLVAR can, for a few atoms.
+`SIMULATION.md` defines the two simulation pairs, `DATASETS.md` the way from OpenMM, `SENSORS.md` the last three. A format without a converter comes in through an xarray `Dataset`. Velocities and forces have no way back, since `.xtc` cannot hold them; COLVAR can, for a few atoms.
 
 The rules for a new pair:
 
@@ -294,7 +313,14 @@ Sandbox with 2 cores and 15 GiB of RAM; versions are in `checks/results/versions
 | Cached | 0.31 to 0.33 ms | 0 |
 | Cached, `prefetch=True` | 0.72 to 0.75 ms | 0 |
 
-These are not true cold reads: the host behind a virtual disk keeps its own cache. In format 1's timings, two evicted runs after a pause took 760 and 864 ms, about 1 ms per row. Only a physical disk settles it (AD-1).
+These are not true cold reads: the host behind a virtual disk keeps its own cache. In format 1's timings, two evicted runs after a pause took 760 and 864 ms, about 1 ms per row. A physical disk does not do that. The same pack on the NVMe of a laptop in use, 5 runs each (`checks/results/time_batches_nvme.txt`):
+
+| State | Time per batch | Read from disk per batch |
+|---|---|---|
+| Evicted from memory | 9.8 to 11.0 ms | 14.0 MiB |
+| Evicted, `prefetch=True` | 4.1 to 4.6 ms | 3.4 MiB |
+| Cached | 0.47 to 0.50 ms | 0 |
+| Cached, `prefetch=True` | 1.10 to 1.15 ms | 0 |
 
 **Gaps**, at lag 100:
 
@@ -341,18 +367,21 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 |---|---|---|
 | Lost chunk, Zarr defaults | Zeros | Strict reads and fill values, both set by the code |
 | Bit flip in raw | A plausible value | Checksums, then the seal |
-| Bit flip in a pack | A plausible value | `python windowpack.py packs/HASH`; not checked while training |
-| Raw edited after sealing | A pack that no longer matches | Next build that reads it, or `python rawstore.py raw.zarr` |
+| Bit flip in a pack | A plausible value | `malleate verify packs/HASH`; not checked while training |
+| Raw edited after sealing | A pack that no longer matches | Next build that reads it, or `malleate verify raw.zarr` |
+| Mask lost from raw | Gaps in integers read as 0 | The replica lists its arrays |
 | Pack built by older code | Old values reused | `PACK_FORMAT` in the key, and a test that fails if the bytes change |
 | Averaged data with a prediction loss | A biased operator | None in the code: section 4 |
 | Averaged wrapped coordinate | 2.598 instead of 0.098, box length 10 | `reduce="circular"` with its `range` |
-| MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory.py` follows it; `furthest_move` shows how safely |
+| MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory` follows it; `furthest_move` shows how safely |
+| Nearest image by rounding, in a skewed box | A step of 1.80 nm stored as 3.94 | The image nearest in distance, for whole molecules |
+| Views of a simulator's state | Every row holds the last state | `Recorder` copies |
 | Restarted simulation | One or more time steps twice | `read_colvar` keeps the later ones; other repeats are refused |
 | Killed simulation | Half a number that reads as a whole one | The last line is dropped, with a warning |
 | Two outputs of a run off by one row | Plausible pairs of the wrong moments | Both are placed on the replica's clock by their own times |
 | Rows that a recorder left out | A step of the wrong length | They become gaps, placed by their time stamps |
-| Gap marker of a weather file, such as 99 | A plausible value | CF rules in `cf.py`. An undeclared marker is not caught |
-| Part of an HDF5 array never written | Zeros | Refused by `hdf5.py` |
+| Gap marker of a weather file, such as 99 | A plausible value | CF rules in `cf`. An undeclared marker is not caught, except netCDF's own |
+| Part of an HDF5 array never written | Zeros | Refused by `hdf5` if whole chunks are absent. Rows that a killed run left in space set aside cannot be told from zeros: a warning, if every array ends so |
 | FP32 before differencing | 1.6% error on steps of 1e-4 around 50 | Difference in FP64, then cast |
 
 ## 8. Decisions
@@ -371,30 +400,32 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 | COLVAR and `.xtc` as the ways out to simulation people | One holds any variable exactly, the other holds atoms, and they already read both |
 | xarray for reading, not for the store or the way out | It supplies netCDF, calendar dates and packing. Raw opens in xarray without an exporter |
 | NumPy reads text tables, Polars writes them | Measured: `SIMULATION.md`, section 5 |
+| Edits make new replicas | Raw is written once, so a cut, a copy or a derived variable never touches a sealed array, and notes its origin |
+| Derived variables step by step | A function over time would depend on the blocks in which it is applied |
+| Pieces are cut in time, not joined | A piece packs as its whole does. Two runs that continue one another stay two replicas on one side of a split |
 | No locks around builds | Each build fills a private file and names it in one step, unless the name is taken. Locks are unreliable on network disks |
 
 ## 9. Open issues
 
-Closed: AD-2, AD-3, AD-4, AD-6, AD-8, AD-10, AD-13, AD-15. `HANDOVER.md` says how.
+Closed: AD-2, AD-3, AD-4, AD-6, AD-8, AD-10, AD-13, AD-15, for which `HANDOVER.md` says how; AD-1 and AD-9, in `NOTES.md`.
 
 | ID | Issue |
 |---|---|
-| AD-1 | Reads from a physical NVMe are not measured. Run `python time_batches.py packs/HASH --seed 1` there |
 | AD-5 | Chains keep the arrangement of a trajectory's first frame, which may put them in different periodic images. Overall rotation stays, on purpose. Positions get no `reduce`, so averaging them is refused |
 | AD-7 | XTC sizes come from 10 frames, 100 ps apart. Check with `python checks/xtc_sizes.py run.tpr run.xtc` |
-| AD-9 | The code has not had an independent review. `HANDOVER.md` has the brief |
 | AD-11 | S3 was tested against a local emulator only, not a real bucket |
-| AD-12 | Seals do not cover attributes. A changed `units` goes unnoticed; a changed `every`, `offset`, `reduce` or `range` gives a new pack |
+| AD-12 | Seals do not cover attributes. A changed `units` goes unnoticed; a changed `every` or `offset` gives a new pack, and so does a changed `reduce` or `range` when averaging. The view given by `derived_from` and `cut_from` is a note, not a proof |
 | AD-14 | At constant pressure, atoms many boxes from where they started inherit the fluctuation of the box. Raw keeps what is needed to correct it, and nothing does so yet |
-| AD-16 | Raw needs about 12 files per episode of a robot dataset. Nothing joins short episodes into fewer files. `SENSORS.md`, section 2, has the way round it |
+| AD-16 | Raw needs about 12 files per episode of a robot dataset. `archive` makes one file of a finished store. Packs still take two files per replica |
 
 ## 10. Reproducing the numbers
 
 ```fish
-python -m pytest -q
+python -m pytest
 for c in averaging colvar_speed integrity jumps layouts samples sealing xtc_sizes
     python checks/$c.py > checks/results/$c.txt
 end
+python checks/lattice.py --seed 1 > checks/results/lattice.txt
 ```
 
-Two checks need the network: `checks/lerobot_sample.py`, and `checks/sensors.py`, which lists what to download. `checks/results/time_batches.txt` holds the timings of evicted data. `python checks/faults.py` injects faults into the modules and reports which the tests catch.
+Two checks need the network: `checks/lerobot_sample.py`, and `checks/sensors.py`, which lists what to download. `checks/results/time_batches.txt` holds the timings of evicted data, from `malleate time packs/HASH --seed 1`. `python checks/faults.py` injects faults into the modules and reports which the tests catch.

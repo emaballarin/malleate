@@ -8,12 +8,13 @@
 
 | Source | Module | The file states | To add |
 |---|---|---|---|
-| LeRobot dataset | `episodes.py` | Episodes, features, nominal rate | Units, if known |
-| netCDF, Zarr, or a `Dataset` built in memory from any other reader | `cf.py` | By the CF conventions: time, units, gaps, packing | The step, `dt` |
-| HDF5 of no particular layout, such as a saved MuJoCo run | `hdf5.py` | Names and shapes | The clock, the episodes, units, the marker of a gap |
+| LeRobot dataset | `malleate.episodes` | Episodes, features, nominal rate | Units, if known |
+| netCDF, Zarr, or a `Dataset` built in memory from any other reader | `malleate.cf` | By the CF conventions: time, units, gaps, packing | The step, `dt` |
+| HDF5 of no particular layout, such as a saved MuJoCo run | `malleate.hdf5` | Names and shapes | The clock, the episodes, units, the marker of a gap |
 
 What the three share:
 
+- **At least two rows:** one alone has no clock.
 - **One clock per source.** Signals are brought onto a common clock before the files get here. Nothing is resampled. A time stamp may be off its step by 1% of a step, or by the rounding of its dtype; anything further is refused.
 - **Absent rows become gaps** in xarray and HDF5 sources: NaN, with `VARIABLE_ok` false. A file with fewer than half of its rows is refused, because it has a wrong time stamp or is a log of events.
 - **NaN needs a reason.** It is a gap where the format says so (xarray) or the caller does (`missing=` for HDF5). Anywhere else it stops the import, as a diverged run.
@@ -26,8 +27,8 @@ hf download lerobot/pusht --repo-type dataset --include "meta/*" --include "data
 ```
 
 ```python
-from episodes import lerobot_to_raw, read_lerobot
-from rawstore import new_replica
+from malleate.episodes import lerobot_to_raw, read_lerobot
+from malleate.rawstore import new_replica
 
 data = read_lerobot("reference/lerobot")
 for episode in data.episodes:
@@ -40,16 +41,17 @@ for episode in data.episodes:
 |---|---|
 | Episode | Replica |
 | Feature of numbers, `observation.state` | `frames/observation.state`, in its dtype, `(time, *shape)`; shape `[1]` becomes `(time,)` |
-| `names` of the channels | `fields`, if there is one name per channel |
+| `names` of the channels | `fields`, if there is one name per channel, in a list or by place (`{"x": 0, "y": 1}`) |
 | `fps`, `frame_index` | The clock |
 | Task | `tasks`, an attribute of the replica; also a variable `task_index` if it changes within the episode |
-| `timestamp`, `index`, `episode_index` | Checked or noted, not stored |
+| `timestamp`, `episode_index` | Checked, not stored |
+| `index` | Its first value, noted as `first_index` |
 | Images, video, text | Left out, and listed in `skipped` |
 
 - **Versions 2.0, 2.1 and 3.0,** in the standard storage. `lerobot/pusht`, which the hub offers in 2.1 and 3.0, gives the same seals from either.
 - **Time is nominal.** LeRobot writes the frame number over the frame rate, so jitter of the recording cannot be seen. The replica says so: `dt_source` is `nominal`.
 - **`next.reward` and its like** belong to the step that starts at their row.
-- **Refused:** rows missing or out of order, time stamps off their frame, values that are not finite, and data files without a Parquet footer, which an unfinished recording leaves behind.
+- **Refused:** metadata that lists fewer episodes or frames than `info.json`, or one twice; rows missing or out of order, rows of another length than the feature, time stamps off their frame by 1% of a step or 0.1 ms, values that are not finite, and data files without a Parquet footer, which an unfinished recording leaves behind.
 - **On a random sample** of 60 public datasets, 57 were imported whole: 4,897 episodes, 1,246,518 frames. The other three hold a different format under the LeRobot tag.
 - **Many short episodes cost files,** not bytes. `lerobot/pusht` has 206 episodes in 1 file; in raw they are 2,473 files, and in a pack 413. Import runs at 35 episodes per second. For tens of thousands, import into memory and keep the pack only: pass `zarr.open_group(zarr.storage.MemoryStore(), mode="a")` in place of the path.
 - **More than 65,530 replicas** in one `Windows` need a higher `vm.max_map_count`: Linux allows that many memory maps per process by default, and each replica is one.
@@ -59,7 +61,7 @@ for episode in data.episodes:
 ```python
 import xarray as xr
 
-from cf import start_of, xarray_to_raw
+from malleate.cf import start_of, xarray_to_raw
 
 buoy = xr.open_dataset("reference/buoy.nc", decode_cf=False)
 buoy = buoy.squeeze(["latitude", "longitude"])
@@ -68,22 +70,24 @@ with new_replica("raw.zarr", "buoy", dt=600, dt_unit="s", t0=start_of(buoy)) as 
     xarray_to_raw(buoy, replica, group="weather")
 ```
 
-- **Open with `decode_cf=False`.** Values then keep their recorded dtype, and the importer applies the CF rules itself. A decoded `Dataset` works too, but its integers have already become floats.
+- **Open with `decode_cf=False`.** Values then keep their recorded dtype, and the importer applies the CF rules itself. A decoded `Dataset` works too, but its integers have already become floats, and FP32 times their rounding.
 - **Select, rename and annotate in xarray first.** Everything in the `Dataset` that depends on time is imported. There is no second syntax for choosing.
 - **One station per replica:** import `data.isel(station=i)` for each. Importing them together makes the station a channel, and a split by replica can then no longer separate stations.
 
 | In the dataset | In raw |
 |---|---|
 | Dates, on the standard calendar | Steps. `t0` counts from 1970-01-01 UTC, noted in `t0_since`, whatever the file counts from |
-| `_FillValue`, `missing_value`, NaN | NaN with `VARIABLE_ok` false; 0 for integers |
+| `_FillValue`, `missing_value`, NaN | NaN with `VARIABLE_ok` false; 0 for integers. A marker in FP64 also marks FP32 data that hold its rounding, which xarray misses |
+| A boolean `VARIABLE_ok` beside a variable | Its mask, matched by the names of the axes, in its own shape |
 | `scale_factor`, `add_offset`, `_Unsigned` | Unpacked values, in the dtype xarray chooses; the packing is noted |
 | Other attributes | Kept |
-| Heights, stations, coordinates | Arrays without time, if they share an axis with a series; text and single values as attributes |
-| Bounds of the time axis, text and dates that change in time, other time axes | Left out, and listed in `skipped`. Import another axis with `time=` |
+| Heights, stations, coordinates | Arrays without time, if they share an axis with a series, with NaN where missing. Text and single values become attributes, unpacked, with `NAME_units` |
+| Bounds of the time axis or of a climatology, text and dates that change in time, other time axes | Left out, and listed in `skipped`. Import another axis with `time=` |
 
 - **Unpacking is cheap.** A reanalysis stored as `int16` takes 3,654 KiB in raw as unpacked FP64, against 3,143 KiB as integers: `PCodec` finds the scale again.
-- **Refused:** repeated times, times off the steps, FP32 times too coarse for the step, months as a unit, calendars without leap days, ragged arrays that join several stations, values outside `valid_range`, and gap markers given as text.
-- **Not caught:** a gap marker that the file does not declare, such as a bare -9999. Set `_FillValue` before importing.
+- **Refused:** repeated times, times off the steps, FP32 times too coarse for the step, months as a unit, calendars without leap days, ragged arrays that join several stations, gap markers and limits given as text, and values outside `valid_range`, `valid_min` or `valid_max`. Limits of packed data are packed, unless they have the unpacked type.
+- **Refused too:** 9.96921e+36 and its like in 4 and 8 bytes, which netCDF reads where nobody wrote, if the file does not declare it.
+- **Not caught:** any other gap marker that the file does not declare, such as a bare -9999. Set `_FillValue` before importing.
 - **Quality flags** come in as variables and are not applied. To use them, write a boolean `VARIABLE_good` and pack with `mask="good"`.
 - **Averages:** `cell_methods` tells whether a value is already a mean over its interval. Such data suit the estimators for full blocks in section 4 of `README.md`, and not a prediction loss.
 
@@ -99,7 +103,7 @@ from itertools import pairwise
 import h5py
 import numpy as np
 
-from hdf5 import hdf5_to_raw
+from malleate.hdf5 import hdf5_to_raw
 
 with h5py.File("lift.hdf5") as f:  # robomimic: a group per episode, 20 Hz
     for name, demo in f["data"].items():
@@ -109,7 +113,8 @@ with h5py.File("lift.hdf5") as f:  # robomimic: a group per episode, 20 Hz
 joints = ["rootx", "rootz", "rooty", "thigh_joint", "leg_joint", "foot_joint"]
 with h5py.File("hopper.hdf5") as f:  # D4RL: episodes joined, 4 steps of 2 ms per row
     ends = np.flatnonzero(f["timeouts"][:] | f["terminals"][:]) + 1
-    for k, (start, stop) in enumerate(pairwise([0, *ends])):
+    ends = np.unique([0, *ends, len(f["actions"])])  # the last one may lack its flag
+    for k, (start, stop) in enumerate(pairwise(ends)):
         with new_replica("raw.zarr", f"hopper-{k:04d}", dt=8, dt_unit="ms") as replica:
             hdf5_to_raw(
                 f,
@@ -121,10 +126,11 @@ with h5py.File("hopper.hdf5") as f:  # D4RL: episodes joined, 4 steps of 2 ms pe
 ```
 
 - **The step** is the simulator's time step times the steps between two rows. Neither file above states it as such.
-- **If the file has a time array,** pass `time=` and `time_unit=`: the rows are then checked against it, and absent ones become gaps. MuJoCo adds its step to a running sum, which after 100,000 steps of 2 ms is 2e-10 s off. That is accepted.
+- **If the file has a time array,** pass `time=` and `time_unit=`: the rows are then checked against it, one time per row, and absent ones become gaps. MuJoCo adds its step to a running sum, which after 100,000 steps of 2 ms is 2e-10 s off. That is accepted.
 - **Series of different lengths** need a group each. Minari stores one more observation than actions, for example: import them as `states` and `steps`, both on the replica's clock.
-- **Never written is not zero.** HDF5 reads parts of an array that nobody wrote, or whose source file is gone, as zeros. A run killed halfway leaves such parts, and they are refused.
-- **`missing=`** names the value that marks a gap, `np.nan` included.
+- **Never written is not zero.** HDF5 reads parts of an array that nobody wrote, or whose source file is gone, as zeros. Chunks that were never begun are refused, and so are virtual and external arrays.
+- **A run killed halfway** is caught only so far. In a contiguous array, h5py's default, and within a chunk, the space is set aside at once, and the rows that are missing cannot be told from zeros. If every array of an import ends in the fill value, a warning says so. Look at the last rows.
+- **`missing=`** names the value that marks a gap, `np.nan` included. It is compared as the file's dtype holds it.
 - **Keep the model.** The MJCF file, or the text that robomimic stores in `model_file`, belongs in `inputs`: `write_file(inputs, "model.xml")` or `write_bytes(inputs, "model.xml", text.encode())`.
 - **Not covered:** arrays with time last, as MATLAB writes them. Transpose them first.
 
@@ -137,7 +143,7 @@ None is needed. Every array in raw names its axes, and xarray opens any group:
 ```python
 import zarr
 
-from cf import raw_to_xarray
+from malleate.cf import raw_to_xarray
 
 xr.open_zarr("raw.zarr", group="buoy/weather", consolidated=False, decode_cf=False)
 
@@ -145,9 +151,9 @@ weather = raw_to_xarray(zarr.open_group("raw.zarr", mode="r")["buoy"], "weather"
 weather.to_netcdf("buoy.nc")
 ```
 
-`raw_to_xarray` adds the one thing that raw does not store, the time axis. Everything xarray can write follows from there. Raw to xarray and back, directly or through netCDF, keeps every seal. The view itself is not checked against the seals: run `python rawstore.py raw.zarr` first if that matters.
+`raw_to_xarray` adds the one thing that raw does not store, the time axis. Everything xarray can write follows from there. Raw to xarray and back, directly or through netCDF, keeps every seal, except that a mask without a gap is not written again. The view itself is not checked against the seals: run `malleate verify raw.zarr` first if that matters.
 
-- **xarray stays, for reading.** Zarr alone is enough on the way out. On the way in, xarray supplies what CF needs: netCDF, calendar dates, packing. It is needed by `cf.py` only.
+- **xarray stays, for reading.** Zarr alone is enough on the way out. On the way in, xarray supplies what CF needs: netCDF, calendar dates, packing. It is needed by `malleate.cf` only.
 - **No LeRobot writer:** it would need tasks, statistics and video that raw does not hold.
 - **No HDF5 writer:** there is no layout to aim at. `to_netcdf` writes HDF5 files, with the missing rules.
 

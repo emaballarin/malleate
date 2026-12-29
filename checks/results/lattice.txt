@@ -1,0 +1,5 @@
+20000 moves per box; images that are not the nearest
+  cube                   this search      0   rounding alone      0
+  rhombic dodecahedron   this search      0   rounding alone   5771
+  truncated octahedron   this search      0   rounding alone   5541
+  40 random boxes: at most 0 by this search

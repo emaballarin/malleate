@@ -1,6 +1,6 @@
 # Environment
 
-29/12/2026. Everything needed to work with raw stores, packs, simulation files and recordings. The tests pass with these versions on x86-64 Linux; `constraints.txt` pins them and their dependencies, except for the reference programs.
+29/12/2026. Everything needed to work with raw stores, packs, simulation files and recordings. `pyproject.toml` lists the same as extras of the package. The tests pass with these versions on x86-64 Linux; `constraints.txt` pins them and their dependencies, except for the reference programs.
 
 ## Python packages
 
@@ -9,17 +9,18 @@
 | **Core** | `numpy` | 2.6.0 | Everything |
 | | `zarr` | 3.5.0 | Raw stores |
 | | `numcodecs[pcodec]` | 0.18.0, with `pcodec` 1.1.0 | The codec of the raw stores. Without the extra, they cannot be read |
+| | `msgspec` | 0.23.0 | `configs`. Zarr installs it anyway |
 | **Training** | `grain` | 0.2.19 | Shuffling, batching, worker processes |
 | | `torch` or `jax` | not tested here | Each project's own choice |
 | **S3** | `s3fs` | 2026.9.0 | `s3://` paths. Brings `fsspec` and `aiobotocore` |
-| **Simulation** | `msgspec` | 0.23.0 | `configs.py`. Zarr installs it anyway |
-| | `polars` | 2.2.0 | `colvar.py`, to write COLVAR files. Also `episodes.py` |
-| | `MDAnalysis` | 2.11.0 | `trajectory.py` |
-| **Recordings** | `polars` | 2.2.0 | `episodes.py`, for Parquet files |
-| | `xarray` | 2026.12.0 | `cf.py`. Brings `pandas` |
+| **Simulation** | `polars` | 2.2.0 | `colvar`, to write COLVAR files |
+| | `MDAnalysis` | 2.11.0 | `trajectory`. Brings `scipy` |
+| **OpenMM** | `openmm` | 8.6.1 | `dynamics` |
+| **Recordings** | `polars` | 2.2.0 | `episodes`, for Parquet files |
+| | `xarray` | 2026.12.0 | `cf`. Brings `pandas` |
 | | `netCDF4` | 1.7.6 | netCDF files, versions 3 and 4. Brings `cftime`, for calendars |
-| | `h5py` | 3.16.0 | `hdf5.py` |
-| **Other readers of packs** | `safetensors` | 0.8.0 | Programs that do not use `windowpack.py`, and one test |
+| | `h5py` | 3.16.0 | `hdf5` |
+| **Other readers of packs** | `safetensors` | 0.8.0 | Programs that do not use `windowpack`, and one test |
 | **Tests** | `pytest` | 9.2.0 | |
 | | `moto[server]`, `boto3` | 5.2.7, 1.44.23 | A local S3 service. `test_s3.py` is skipped without them |
 | | `MDAnalysisTests` | 2.11.0 | The sample GROMACS run. Source distribution only, no wheel |
@@ -38,7 +39,9 @@ uv pip install -c constraints.txt numpy zarr "numcodecs[pcodec]" grain s3fs safe
 uv pip install -c constraints.txt pytest "moto[server]" boto3 MDAnalysisTests scipy pylance icechunk pandas ruff
 ```
 
-The three core packages are enough for `rawstore.py` and `windowpack.py`: checked in an environment that held nothing else.
+The core packages are enough for `import malleate`: checked with every other one blocked.
+
+**An environment with older versions** was tested as well: `zarr` 3.4.2, `numcodecs` 0.17.1, `numpy` 2.5.4, `xarray` 2026.9.0, `grain` 0.2.18, `mujoco` 3.17.0. The tests pass there too, with the same packs byte for byte. `s3fs`, `moto`, `boto3`, `lerobot` and `mlcolvar` are not in it, so the 3 tests that need them are skipped.
 
 ## Reference programs
 
@@ -47,6 +50,7 @@ The three core packages are enough for `rawstore.py` and `windowpack.py`: checke
 | Program | Tested | From | Needs |
 |---|---|---|---|
 | GROMACS | 2026.3 | conda-forge | `gmx` on the path, and `GMXLIB` set to its `share/gromacs/top` |
+| | 2026.4 with PLUMED | the package `gromacs-plumed` of the system | A folder on the path in which `gmx` links to `/usr/bin/gmx_plumed`; `GMXLIB=/opt/gromacs-plumed/share/gromacs/top` |
 | PLUMED | 2.10.3 | conda-forge | `plumed` on the path |
 | mlcolvar | 1.3.1, with `torch` 2.16.0 on the CPU | PyPI | An environment of its own, with the packages above, keeps `torch` out of this one |
 | LeRobot | 0.7.1, as `lerobot[dataset]` | PyPI | The same environment. Not needed to import LeRobot datasets. Brings `huggingface_hub`, for the command `hf` and `checks/lerobot_sample.py` |
@@ -69,7 +73,7 @@ micromamba create -n md -c conda-forge "gromacs=2026.*=nompi_*" plumed
 | Local POSIX disk for `packs/`, with hard links | Packs are memory-mapped, and finished files are named by a hard link: ext4, XFS and Btrfs qualify, exFAT does not. The same holds for the folder that receives an export: write there first, then copy. Raw stores can live anywhere |
 | `vm.max_map_count` above the number of replicas | Only beyond 65,530 replicas in one `Windows`: `sysctl vm.max_map_count` shows the value |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` | For S3. Add `AWS_ENDPOINT_URL` for a service that is not Amazon's |
-| Any S3 copy tool | To move whole stores. Run `python rawstore.py raw.zarr` afterwards |
+| Any S3 copy tool | To move whole stores. Run `malleate verify raw.zarr` afterwards |
 
 Not needed: a GPU, CUDA or a compiler. GROMACS itself is needed for two repairs only: `gmx convert-tpr`, when the `.xtc` holds fewer atoms than the `.tpr`, and `gmx dump`, when the `.mdp` is lost.
 

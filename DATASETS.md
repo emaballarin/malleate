@@ -174,9 +174,7 @@ mean, std = statistics(pack, ordered.train)["particles/length"]
 ```python
 import torch
 
-order = torch.utils.data.RandomSampler(
-    train, generator=torch.Generator().manual_seed(int(rng.integers(2**63)))
-)
+order = torch.utils.data.RandomSampler(train, generator=torch.Generator().manual_seed(int(rng.integers(2**63))))
 loader = torch.utils.data.DataLoader(
     train,
     sampler=torch.utils.data.BatchSampler(order, batch_size=64, drop_last=True),
