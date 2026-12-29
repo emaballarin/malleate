@@ -225,7 +225,7 @@ The referees agree. `gmx check` and `gmx dump` read the steps, times and positio
 
 This module spends the rest of its reading time on finding restarts. Polars is the fastest reader, but only for one layout. Cleaning the text for it cost more than NumPy's whole read, and a short row became nulls instead of an error. For files of many GiB in the default layout it would be worth a second path.
 
-Trajectories of 663 atoms, one process: 2196 frames per second in, 14293 out (`checks/results/jumps.txt`).
+Trajectories of 663 atoms, one process, on a laptop in use: 1676 frames per second in, 13241 out (`checks/results/jumps.txt`).
 
 ## 6. Left alone
 
