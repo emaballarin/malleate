@@ -266,14 +266,13 @@ def test_channels_can_be_chosen(tmp_path: Path) -> None:
     assert "fast/first" not in replica
 
 
-@pytest.mark.filterwarnings("ignore:divide by zero:RuntimeWarning")
 def test_a_diverging_function_is_not_a_gap(tmp_path: Path) -> None:
     """A result that is not finite raises where every input was read, also if other steps have gaps."""
     replica = make(tmp_path / "raw", 6)
     complete = np.flatnonzero(replica["fast/pos_ok"][:].all((1, 2)))
     pole = float(replica["fast/pos"][int(complete[0]), 0, 0])
     with pytest.raises(ValueError, match=f"1 readings are not finite, first at step {complete[0]}"):
-        derive(replica, "fast/y", lambda x: 1 / (x - np.float32(pole)), ["fast/pos"])
+        derive(replica, "fast/y", lambda x: np.where(x == np.float32(pole), np.nan, x), ["fast/pos"])
     assert "fast/y" not in replica
 
 

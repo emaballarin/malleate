@@ -235,9 +235,10 @@ def derive(
         writer, seen = None, 0
         for blocks, whole in read_together(replica, inputs, steps):
             seen, half, alone = seen + len(whole), len(whole) // 2, None
-            if writer is None or seen == steps:  # before the function sees the block, which it may change
+            # before the function sees the block, and in copies: it may change its input, and reuse its output
+            if writer is None or seen == steps:
                 alone = np.array(function(*(b[half:].copy() for b in blocks)))
-            y = np.array(function(*blocks))  # a copy: it may hand out the same memory again
+            y = np.asarray(function(*blocks))
             if y.shape[:1] != whole.shape:
                 raise ValueError(f"{name}: the function returned shape {y.shape} for {len(whole)} steps")
             if alone is not None:

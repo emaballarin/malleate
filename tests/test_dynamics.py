@@ -183,18 +183,18 @@ def test_a_change_of_step_size_is_noticed(tmp_path: Path) -> None:
 
 
 def test_long_runs_outlast_the_rounding_of_their_clock(tmp_path: Path) -> None:
-    """OpenMM adds its step up, and after 400,000 of them is some 1e-9 ps off: that is no change of step size."""
+    """OpenMM adds its step up, and after 1,500,000 of them is some 1e-8 ps off: that is no change of step size."""
     system, topology = mm.System(), app.Topology()
     system.addParticle(1.0)
     topology.addAtom("X", None, topology.addResidue("X", topology.addChain()))
     run = app.Simulation(topology, system, mm.VerletIntegrator(0.002), mm.Platform.getPlatform("Reference"))
     run.context.setPositions([[0, 0, 0]])
     for part in range(2):  # the second goes on from the clock of the first, and names its time in round numbers
-        with new_replica(tmp_path / "raw", f"{part}", dt=100, dt_unit="ps", t0=500.0 * part) as replica:
-            openmm_to_raw(run, replica, frames=5, every=50_000)
-        run.step(50_000)
+        with new_replica(tmp_path / "raw", f"{part}", dt=100, dt_unit="ps", t0=1500.0 * part) as replica:
+            openmm_to_raw(run, replica, frames=5, every=150_000)
+        run.step(150_000)
     assert run.context.getTime()._value != run.currentStep * 0.002
-    assert replica["particles"].attrs.asdict() == {"every": 1, "offset": 0}
+    assert replica["particles"].attrs.asdict() == {"every": 3, "offset": 0}
 
 
 def test_a_leapfrog_inside_a_compound_is_one(tmp_path: Path) -> None:

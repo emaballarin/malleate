@@ -829,12 +829,6 @@ FAULTS = [
     ),
     (
         "edit.py",
-        "            y = np.array(function(*blocks))  #",
-        "            y = np.asarray(function(*blocks))  #",
-        "derive: output reused",
-    ),
-    (
-        "edit.py",
         "                alone = np.array(function(",
         "                alone = np.asarray(function(",
         "derive: output reused in the check",
