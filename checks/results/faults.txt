@@ -1,4 +1,4 @@
-215 faults, each in a fresh copy (214 in one run on 033e78b, 29/12/2026 06:16; the last, and "signed limits" again, on the commit after it)
+233 faults, each in a fresh copy. 232 in one run on 93125f9, 29/12/2026 06:48; the five marked * on the commit after it, once tests were sharpened
   caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  review 1: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
@@ -67,7 +67,7 @@
   caught  clock: rounding of FP32 times ignored: test_times_are_only_as_good_as_their_dtype[days since 1970-01-01]
   caught  maps: one open file per replica: test_many_replicas_need_few_open_files
   caught  packs: static array taken for a series: test_only_series_are_packed
-  caught  CF: fill value read as data: test_a_real_buoy[False]
+  caught  CF: fill value read as data: test_a_real_buoy[True]
   caught  CF: packed values not unpacked: test_packed_values_are_unpacked
   caught  CF: gaps marked by text pass: test_what_has_no_clock_or_meaning_is_refused[data11-missing_value is text]
   caught  CF: start time forgotten: test_dates_need_a_start
@@ -128,7 +128,7 @@
   caught  seal: chunk lost inside a shard: test_chunks_that_may_be_lost_are_not_sealed[shards1]
   caught  mask: axes of its own lost: test_a_mask_keeps_its_own_axes
   caught  clock: unknown unit: test_units_of_time_are_known_ones
-  caught  lost: mask of integers: test_a_lost_mask_stops_all_that_read_it
+  caught  lost: mask of integers: test_a_view_misses_a_lost_mask
   caught  packs: name of a moment taken: test_names_of_moments_are_taken
   caught  packs: file depends on the order: test_files_change_only_with_the_format
   caught  packs: last value rounded: test_values_that_would_change_unseen_are_refused[x0-attributes0-options0-would be rounded]
@@ -145,7 +145,7 @@
   caught  trajectory: deformed box: test_a_box_told_by_other_vectors_moves_nothing
   caught  trajectory: atoms choose for themselves: test_every_molecule_of_a_solvated_protein_stays_whole
   caught  trajectory: virtual sites left behind: test_virtual_sites_and_a_late_start
-  caught  trajectory: bonds missing: test_a_topology_without_all_bonds_is_refused
+  caught  trajectory: bonds missing: test_wrong_topology_and_duplicates_are_refused
   caught  trajectory: long molecules: test_positions_are_whole_and_unchanged
   caught  trajectory: start time ignored: test_virtual_sites_and_a_late_start
   caught  XTC: unit of the box: test_exports_check_all_that_they_write
@@ -182,7 +182,6 @@
   caught  cut: empty group kept: test_a_group_without_a_step_in_a_piece_is_left_out
   caught  derive: output reused in the check: test_functions_may_reuse_their_output
   caught  derive: last block unchecked: test_mixed_steps_show_in_small_channels_and_late[after a rest]
-  caught  derive: tolerance of the largest channel: test_mixed_steps_show_in_small_channels_and_late[beside a large channel]
   caught  derive: infinity taken for a gap: test_infinity_is_never_a_gap
   caught  derive: blocks of one step: test_functions_that_mix_steps_are_refused[1-centre]
   caught  derive: new group without a clock: test_new_groups_get_the_clock_and_the_list
@@ -207,10 +206,29 @@
   caught  cut: lost array: test_a_lost_mask_stops_all_that_read_it
   caught  COLVAR: gaps before a restart forgotten: test_gaps_are_told_value_by_value
   caught  CF: unsigned rows nobody wrote: test_netcdfs_own_fill_value_is_found_beside_another_marker[x1]
-  caught  CF: signed limits: test_valid_limits_in_either_unit (missed at first; one row was added to that test, and the fault run again)
+  caught  CF: signed limits: test_valid_limits_in_either_unit[x14-attrs14-True-False]
   caught  CF: hidden values judged: test_what_a_mask_hides_need_not_be_valid[dims0-x0-attrs0]
   caught  CF: limits to the last digit: test_valid_limits_in_either_unit[x9-attrs9-True-False]
   caught  HDF5: marker that the dtype cannot hold: test_markers_are_compared_as_the_file_holds_them
   caught  HDF5: marker of booleans: test_a_marker_counts_where_the_dtype_can_hold_it[-999]
   caught  HDF5: marker that no array holds: test_markers_are_compared_as_the_file_holds_them
   caught  CF: packing of decoded data not noted: test_valid_limits_in_either_unit[x1-attrs1-True-True]
+  caught  derive: tolerance too wide: test_mixed_steps_show_in_every_precision[FP16 differences]
+  caught  derive: rounding refused: test_rounding_is_no_mixing_of_steps
+  caught  derive: tolerance summed in FP16: test_mixed_steps_show_in_every_precision[FP16 sum]
+  caught  derive: loss forgotten after a failure: test_the_list_follows_what_became_of_a_variable
+  caught  derive: mask of an earlier try still listed: test_the_list_follows_what_became_of_a_variable
+  caught  derive: attributes of an older handle written: test_notes_through_a_fresh_handle_survive_a_derivation
+  caught  pack: run of a piece forgotten: test_families_survive_a_pack
+  caught  store: stale listing inside a replica believed: test_other_handles_lose_nothing
+  caught  CF: marker lost in unpacking: test_a_marker_is_compared_as_the_file_holds_it[missing_value]
+  caught  CF: marker cut to fewer bits: test_a_marker_of_another_dtype_marks_nothing_else
+  caught  CF: scale in 16 bits overflows: test_packing_in_whole_numbers_and_capitals
+  caught  view: lost mask: test_a_view_misses_a_lost_mask
+  caught  trajectory: ions refused: test_ions_need_no_bonds
+  caught  trajectory: small start passed over: test_a_small_start_is_kept_in_a_long_run
+* caught  derive: tolerance of the largest channel: test_mixed_steps_show_in_small_channels_and_late[beside one that varies much]
+* caught  derive: old listing believed: test_other_handles_lose_nothing
+* caught  derive: unfinished array still listed: test_the_list_follows_what_became_of_a_variable
+* caught  CF: marker with the other sign: test_markers_count_before_anything_is_converted[x5-attrs5-values5]
+* caught  CF: sign of a marker ignored: test_a_marker_of_another_dtype_marks_nothing_else
