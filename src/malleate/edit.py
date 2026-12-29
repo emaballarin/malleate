@@ -271,7 +271,7 @@ def read_together(
     """
     sources = [[replica[v], *([replica[f"{v}_ok"]] if f"{v}_ok" in replica else [])] for v in variables]
     row = max(math.prod(a.shape[1:]) * a.dtype.itemsize for a, *_ in sources)
-    size = max(2, BLOCK // row)  # one step alone could not tell a function that mixes steps
+    size = max(4, BLOCK // row)  # fewer steps could not tell a function that mixes them
     cuts = [*range(0, steps, size), steps]
     readers = [[read_blocks(a, cuts) for a in source] for source in sources]
     for lo, parts in zip(cuts, zip(*(zip(*r, strict=True) for r in readers), strict=True)):
