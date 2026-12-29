@@ -16,6 +16,6 @@ reference run: 663 atoms of water, 201 frames
     from md.xtc: positions differ by at most 0.000499 nm
     from md.trr: positions differ by at most 0.000500 nm
     size against the original .xtc: 0.978
-  export: 13241 frames per second
-  import: 1676 frames per second
-(laptop in use, 29/12/2026 05:39; the speeds in earlier versions of this file came from another machine)
+  export: 15144 frames per second
+  import: 1548 frames per second
+(laptop in use, 29/12/2026 06:08; the speeds before 29/12/2026 came from another machine)

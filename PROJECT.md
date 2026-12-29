@@ -22,7 +22,8 @@ them, and sample random windows in time from memory-mapped packs. Python package
 ## How to run
 
 - Interpreter: Python 3.14.11 or later, with the extras `all`, `test` and `test-s3`, or with `src` on the path.
-- Tests: `python -m pytest`. With GROMACS: a folder on `PATH` where `gmx` links to `/usr/bin/gmx_plumed`, and
+- Tests: `checks/run_tests.sh`, all files side by side and GROMACS found by itself (`PYTHON=...` picks the interpreter), or
+  `python -m pytest`. For GROMACS under pytest: a folder on `PATH` where `gmx` links to `/usr/bin/gmx_plumed`, and
   `GMXLIB=/opt/gromacs-plumed/share/gromacs/top`.
 - Faults: `python checks/faults.py --jobs 4`, or `--match WORD`. Every fault must be caught; `ERROR` means its text no longer matches.
 - Lint: `ruff check src tests checks && ruff format --check .`; `ruff.toml` mirrors `~/formatters/ruff/ebdefault`.
