@@ -77,17 +77,17 @@ def start_of(dataset: xr.Dataset, time: str = "time") -> float:
     return float(times_of(dataset, time)[0][0])
 
 
-def held_as(marker: np.ndarray, dtype: np.dtype) -> np.ndarray:
+def held_as(marker: np.ndarray, dtype: np.dtype, *, signless: bool) -> np.ndarray:
     """Return markers of a gap as data of a dtype hold them, without those that it cannot hold.
 
-    -99.9 in FP64 is no value of an FP32 array, but its rounding is. Whole numbers of the same
-    size are the same bits, with a sign or without.
+    -99.9 in FP64 is no value of an FP32 array, but its rounding is. In data declared
+    `_Unsigned`, a marker may have the other sign than the dtype that holds it.
     """
     with np.errstate(over="ignore", invalid="ignore"):
         held = marker.astype(dtype)
     if dtype.kind == "f":
         return held
-    return held[(held == marker) | (marker.dtype.kind in "iu" and marker.dtype.itemsize == dtype.itemsize)]
+    return held[(held == marker) | (signless and marker.dtype.kind in "iu" and marker.dtype.itemsize == dtype.itemsize)]
 
 
 def readings(name: Hashable, x: xr.Variable, shown: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
@@ -101,7 +101,7 @@ def readings(name: Hashable, x: xr.Variable, shown: np.ndarray | None = None) ->
             marker = np.asarray(x.attrs[key]).reshape(-1)
             if marker.dtype.kind not in "iuf":
                 raise ValueError(f"{name}: {key} is text, and would mark nothing")
-            gaps += held_as(marker, x.dtype).tolist()
+            gaps += held_as(marker, x.dtype, signless="_Unsigned" in x.attrs).tolist()
     if "_Unsigned" in x.attrs:
         x.attrs["_Unsigned"] = str(x.attrs["_Unsigned"]).lower()
     for key in ("scale_factor", "add_offset"):

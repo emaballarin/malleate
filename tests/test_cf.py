@@ -366,6 +366,11 @@ def test_what_a_mask_hides_need_not_be_valid(tmp_path: Path, x: np.ndarray, attr
         (np.array([10, -1, 100], "i1"), {"missing_value": np.int8(-1), "_Unsigned": "true"}, [10, 100]),
         (np.array([10, -1, 100], "i1"), {"missing_value": np.uint8(255), "_Unsigned": "true"}, [10, 100]),
         (np.array([10.0, -99.9, 30]), {"missing_value": -99.9, "scale_factor": np.float32(0.5)}, [5, 15]),
+        (
+            np.array([100, 2**32 - 1_312_796_539, 300], "u4"),
+            {"_FillValue": np.int32(-1_312_796_539), "_Unsigned": "false", "scale_factor": np.float32(0.01)},
+            [1, 3],
+        ),
     ],
 )
 def test_markers_count_before_anything_is_converted(tmp_path: Path, x: np.ndarray, attrs: dict, values: list) -> None:
@@ -379,6 +384,8 @@ def test_a_marker_of_another_dtype_marks_nothing_else(tmp_path: Path) -> None:
     """-999 in 16 bits is 25 in 8 bits, which is a reading."""
     group = load(series(np.array([25, 7], "i1"), missing_value=np.int16(-999)), tmp_path / "raw")["signals"]
     assert group["x"][:].tolist() == [25, 7] and "x_ok" not in group
+    group = load(series(np.array([-1, 7], "i1"), missing_value=np.uint8(255)), tmp_path / "raw2")["signals"]
+    assert group["x"][:].tolist() == [-1, 7] and "x_ok" not in group  # the same bits, but nothing says `_Unsigned`
 
 
 def test_packing_in_whole_numbers_and_capitals(tmp_path: Path) -> None:

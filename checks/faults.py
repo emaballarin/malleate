@@ -998,16 +998,11 @@ FAULTS = [
     ("cf.py", " & ~np.isin(x.values, np.array(gaps, x.dtype))", "", "CF: marker lost in unpacking"),
     (
         "cf.py",
-        '    return held[(held == marker) | (marker.dtype.kind in "iu" and marker.dtype.itemsize == dtype.itemsize)]\n',
+        '    return held[(held == marker) | (signless and marker.dtype.kind in "iu" and marker.dtype.itemsize == dtype.itemsize)]\n',
         "    return held\n",
         "CF: marker cut to fewer bits",
     ),
-    (
-        "cf.py",
-        ' | (marker.dtype.kind in "iu" and marker.dtype.itemsize == dtype.itemsize)',
-        "",
-        "CF: marker with the other sign",
-    ),
+    ("cf.py", "signless and marker.dtype.kind", "False and marker.dtype.kind", "CF: marker with the other sign"),
     (
         "cf.py",
         "            x.attrs[key] = np.float64(np.asarray(x.attrs[key]).item())\n",
@@ -1027,6 +1022,7 @@ FAULTS = [
         "    told = [np.rint(start / lap) * lap, t0]\n",
         "trajectory: small start passed over",
     ),
+    ("cf.py", 'signless="_Unsigned" in x.attrs', "signless=True", "CF: sign of a marker ignored"),
 ]
 
 

@@ -344,11 +344,16 @@ def test_functions_may_reuse_their_output(tmp_path: Path) -> None:
     np.testing.assert_array_equal(replica["fast/y"][:], 2 * replica["fast/pos"][:])
 
 
-@pytest.mark.parametrize("late", [False, True], ids=["beside a large channel", "after a rest"])
-def test_mixed_steps_show_in_small_channels_and_late(tmp_path: Path, monkeypatch, late: bool) -> None:
+@pytest.mark.parametrize(
+    ("late", "swing"),
+    [(False, 0), (True, 0), (False, 1e5)],
+    ids=["beside a large channel", "after a rest", "beside one that varies much"],
+)
+def test_mixed_steps_show_in_small_channels_and_late(tmp_path: Path, monkeypatch, late: bool, swing: float) -> None:
     """A pressure of 1e5 beside it, or a start at rest, does not hide a mean over time."""
     monkeypatch.setattr("malleate.edit.BLOCK", 400)
     x = np.stack([np.full(100, 1e5), np.random.default_rng(0).normal(size=100)], 1)
+    x[:, 0] += swing * np.sin(np.arange(100))
     if late:
         x[:60, 1] = 0
     with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
@@ -450,11 +455,13 @@ def test_other_handles_lose_nothing(tmp_path: Path) -> None:
     old.attrs["seen"] = True
     now = open_raw(tmp_path / "raw")["run"]
     assert {"fast/a", "fast/a_ok", "fast/b", "fast/b_ok"} <= {*now.attrs["arrays"]}
+    twice = derive(old, "fast/of_a", lambda x: 2 * x, ["fast/a"])  # which the old listing does not hold
+    np.testing.assert_array_equal(twice[:], 4 * now["fast/pos"][:])
     assert verify(now) == verify(zarr.open_group(tmp_path / "raw")) == {}
     cut(old, tmp_path / "new", {"copy": (0, None)})
     assert "b" in open_raw(tmp_path / "new")["copy/fast"]
     build_pack(tmp_path / "raw", tmp_path, ["fast/a", "fast/b"])
-    before = contents(now)
+    before = contents(writable(tmp_path / "raw"))
     with pytest.raises(ValueError, match="returned shape"):
         derive(old, "fast/c", lambda x: x[1:], ["fast/pos"])
     assert contents(open_raw(tmp_path / "raw")["run"]) == before
@@ -486,7 +493,11 @@ def test_the_list_follows_what_became_of_a_variable(tmp_path: Path, monkeypatch)
         assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 9
     now = writable(tmp_path / "raw")
     assert "fast/z_ok" in now.attrs["arrays"]
-    derive(now, "fast/z", np.nan_to_num, ["fast/pos"], replace_unfinished=True)
+    assert "not sealed" in verify(now)["run/fast/z"]
+    with pytest.raises(ZeroDivisionError):
+        derive(now, "fast/z", lambda x: 1 / 0, ["fast/pos"], replace_unfinished=True)
+    assert verify(now) == {}  # it never was there
+    derive(now, "fast/z", np.nan_to_num, ["fast/pos"])
     assert verify(now) == {}
 
 
