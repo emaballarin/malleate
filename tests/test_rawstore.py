@@ -1,6 +1,7 @@
 """Check that raw arrays are written whole, and that every kind of damage is seen."""
 
 import hashlib
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -103,7 +104,7 @@ def test_replica_is_all_or_nothing(tmp_path: Path) -> None:
         new_replica(raw, "a", **clock).__enter__()
     with new_replica(raw, "a", **clock, replace_unfinished=True, robot="r1") as replica:
         write_array(replica, "x", np.ones(3))
-    attributes = {"dt": 1.0, "dt_unit": "ms", "complete": True, "robot": "r1"}
+    attributes = {"dt": 1.0, "dt_unit": "ms", "complete": True, "robot": "r1", "arrays": ["x"]}
     assert dict(zarr.open_group(raw)["a"].attrs) == attributes
     with pytest.raises(FileExistsError, match="already"):
         new_replica(raw, "a", **clock, replace_unfinished=True).__enter__()
@@ -247,7 +248,7 @@ def test_a_store_in_a_bad_state_is_not_archived(tmp_path: Path, harm: str) -> No
     else:
         (chunk,) = (f for f in (tmp_path / "raw/a/g/x/c").rglob("*") if f.is_file())
         chunk.unlink()
-    with pytest.raises(ValueError, match="unfinished replicas" if harm == "unfinished" else "ChunkNotFound"):
+    with pytest.raises(ValueError, match="'a': 'unfinished'" if harm == "unfinished" else "ChunkNotFound"):
         archive(tmp_path / "raw", tmp_path / "raw.zip")
     assert [p.name for p in tmp_path.iterdir()] == ["raw"]
 
@@ -273,3 +274,75 @@ def test_the_command_line_reports_damage(tmp_path: Path, monkeypatch, capsys) ->
     file.write_bytes(data)
     assert [run("verify", path) for path in (tmp_path / "raw", pack)] == [1, 1]
     assert "a/g/x" in capsys.readouterr().out
+
+
+def test_what_is_gone_is_reported(tmp_path: Path) -> None:
+    """A lost array, a killed replica and a lost folder entry are damage, not silence."""
+    for name in "abc":
+        with new_replica(tmp_path / "raw", name, dt=1, dt_unit="s") as replica:
+            group = replica.create_group("g")
+            write_array(group, "n", np.array([3, 0, 5]))
+            write_array(group, "n_ok", np.array([True, False, True]))
+    root = zarr.open_group(tmp_path / "raw")
+    assert verify(root) == {}
+    shutil.rmtree(tmp_path / "raw/a/g/n_ok")
+    root["b"].update_attributes({"complete": False})
+    (tmp_path / "raw/c/zarr.json").unlink()
+    found = verify(root)
+    assert found.pop("a/g/n_ok") == "missing" and found.pop("b") == "unfinished"
+    assert len(found) == 1 and "c" in str(found)
+
+
+def test_leftovers_of_a_killed_deletion_do_not_come_back(tmp_path: Path) -> None:
+    """Arrays under a name without a replica block it, and are cleared on purpose only."""
+    raw, clock = tmp_path / "raw", {"dt": 1, "dt_unit": "s"}
+    with new_replica(raw, "a", **clock) as replica:
+        write_array(replica, "x", np.arange(4.0))
+        write_array(replica, "x_ok", np.array([True, False, True, True]))
+    shutil.rmtree(raw / "a/x")
+    (raw / "a/zarr.json").unlink()
+    with pytest.raises(FileExistsError, match="has files but is no replica"):
+        new_replica(raw, "a", **clock).__enter__()
+    with new_replica(raw, "a", **clock, replace_unfinished=True) as replica:
+        write_array(replica, "x", np.arange(4.0) + 10)
+    assert [*zarr.open_group(raw)["a"].array_keys()] == ["x"]
+
+
+@pytest.mark.parametrize("shards", [None, (40,)])
+def test_chunks_that_may_be_lost_are_not_sealed(tmp_path: Path, shards) -> None:
+    """Zarr leaves out what it was never given, also inside a shard, and reads it as zeros."""
+    root = zarr.open_group(tmp_path / "raw", mode="w")
+    array = root.create_array("x", shape=(40,), chunks=(10,), shards=shards, dtype="f4", fill_value=0)
+    array[:20] = np.arange(1, 21)
+    with pytest.raises(ValueError, match="may be lost: use write_array"):
+        seal(root)
+    array[:] = np.arange(1, 41)
+    seal(root)
+    assert verify(root) == {}
+
+
+def test_recorded_byte_order_does_not_matter(tmp_path: Path) -> None:
+    """Numbers from a big-endian file are the same numbers."""
+    root = zarr.open_group(tmp_path / "raw", mode="w")
+    x = sample("f4")
+    seals = {write_array(root, f"x{k}", v).attrs["sha256"] for k, v in enumerate((x, x.astype(">f4")))}
+    assert len(seals) == 1
+
+
+def test_a_mask_keeps_its_own_axes(tmp_path: Path) -> None:
+    """A sensor that fails, fails on all its axes: its mask needs one value, also between absent rows."""
+    x, ok = np.arange(24.0).reshape(4, 2, 3), np.array([[1, 1], [1, 0], [1, 1], [0, 1]], bool)
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_series(replica.create_group("g"), "x", lambda a, b: (x[a:b], ok[a:b]), np.array([0, 1, 3, 4]))
+    want = np.zeros((5, 2), bool)
+    want[[0, 1, 3, 4]] = ok
+    np.testing.assert_array_equal(replica["g/x_ok"][:], want)
+    np.testing.assert_array_equal(np.isfinite(replica["g/x"][:]), np.repeat(want[..., None], 3, 2))
+
+
+def test_units_of_time_are_known_ones(tmp_path: Path) -> None:
+    """A clock in frames has no place on one in seconds."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="frames") as replica:
+        write_array(replica, "x", np.ones(2))
+        with pytest.raises(ValueError, match="is not a unit of time"):
+            place_on_clock(replica, np.arange(3.0), "s", 0)

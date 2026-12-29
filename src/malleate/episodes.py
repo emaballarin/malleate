@@ -8,6 +8,7 @@ LeRobot dataset needs tasks, statistics and video that raw does not hold.
 """
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -20,6 +21,7 @@ import zarr
 
 from .rawstore import place_on_clock
 from .rawstore import rounding_of
+from .rawstore import STRAY
 from .rawstore import write_series
 
 BOOKKEEPING = {"timestamp", "frame_index", "episode_index", "index", "task_index"}
@@ -58,8 +60,11 @@ def read_parquet(path: Path, columns: Sequence[str] | None = None) -> pl.DataFra
 
 
 @lru_cache(maxsize=1)
-def read_frames(path: Path, columns: tuple[str, ...]) -> pl.DataFrame:
-    """Read a data file, and keep it for the next episode, which is often there too."""
+def read_frames(path: Path, columns: tuple[str, ...], state: tuple[int, int]) -> pl.DataFrame:
+    """Read a data file, and keep it for the next episode, which is often there too.
+
+    `state` is its date and size, so that a file written anew is read anew.
+    """
     return read_parquet(path, columns)
 
 
@@ -86,6 +91,11 @@ def read_lerobot(root: str | Path) -> LeRobot:
         size = info["chunks_size"]
         where = [{"episode_chunk": e // size, "episode_index": e} for e, _ in rows]
         tasks = {t["task_index"]: t["task"] for t in lines[1]}
+    if twice := sorted({e for e, n in Counter(e for e, *_ in rows).items() if n > 1}):
+        raise ValueError(f"{root}: episodes listed twice: {twice}")
+    for key, count in (("total_episodes", len(rows)), ("total_frames", sum(r[1] for r in rows))):
+        if info.get(key, count) != count:
+            raise ValueError(f"{root}: info.json gives {key} {info[key]}, and the episodes in meta make {count}")
     episodes = {
         row[0]: Episode(row[1], root / info["data_path"].format(**place))
         for row, place in zip(rows, where, strict=True)
@@ -104,7 +114,9 @@ def is_signal(feature: dict) -> bool:
 def names_of(feature: dict) -> dict[str, list[str]]:
     """Return the channel names as `fields`, if there is one for each channel."""
     names = feature.get("names")
-    if isinstance(names, dict) and len(names) == 1:
+    if isinstance(names, dict) and all(isinstance(place, int) for place in names.values()):
+        names = sorted(names, key=names.get)  # {"x": 0, "y": 1}
+    elif isinstance(names, dict) and len(names) == 1:
         (names,) = names.values()
     if not isinstance(names, list) or len(names) != prod(feature["shape"]):
         return {}
@@ -116,7 +128,14 @@ def to_array(column: pl.Series, shape: Sequence[int]) -> np.ndarray:
     rows, shape = len(column), () if list(shape) == [1] else tuple(shape)
     if isinstance(column.dtype, pl.BaseExtension):  # how `datasets` marks matrices
         column = column.ext.storage()
-    while column.dtype.is_nested():
+    for size in shape:  # one level of lists per axis, all of one length
+        if not column.dtype.is_nested():
+            break
+        lengths = column.arr.len() if isinstance(column.dtype, pl.Array) else column.list.len()
+        if column.null_count() or (lengths != size).any():
+            raise ValueError(f"{column.name}: nulls, or rows that are not of shape {shape}")
+        column = column.explode()
+    while column.dtype.is_nested():  # a list of one number
         column = column.explode()
     if column.null_count() or len(column) != rows * prod(shape):
         raise ValueError(f"{column.name}: nulls, or rows that are not of shape {shape}")
@@ -127,7 +146,8 @@ def lerobot_to_raw(dataset: LeRobot, episode: int, replica: zarr.Group, *, group
     """Add one episode to an open replica, whose step must be `dataset.dt` seconds."""
     features, found = dataset.info["features"], dataset.episodes[episode]
     signals = [k for k, v in features.items() if k not in BOOKKEEPING and is_signal(v)]
-    table = read_frames(found.path, (*sorted(BOOKKEEPING), *signals))
+    state = found.path.stat()
+    table = read_frames(found.path, (*sorted(BOOKKEEPING), *signals), (state.st_mtime_ns, state.st_size))
     table = table.filter(pl.col("episode_index") == episode)
     frame, fps = table["frame_index"].to_numpy(), dataset.info["fps"]
     if len(frame) != found.length or (frame != np.arange(len(frame))).any():
@@ -137,7 +157,7 @@ def lerobot_to_raw(dataset: LeRobot, episode: int, replica: zarr.Group, *, group
         )
     clock = place_on_clock(replica, frame / fps, "s", 0.0)
     stamps = table["timestamp"].to_numpy()
-    allowed = TOLERANCE + rounding_of(stamps)
+    allowed = min(TOLERANCE, STRAY / fps) + rounding_of(stamps)
     if (off := np.abs(stamps - frame / fps).max()) > allowed:
         raise ValueError(
             f"{found.path}: time stamps of episode {episode} are up to {off:g} s off their frame at {fps} fps"
@@ -165,6 +185,7 @@ def lerobot_to_raw(dataset: LeRobot, episode: int, replica: zarr.Group, *, group
     replica.update_attributes({
         "source_format": f"LeRobot {dataset.info['codebase_version']}",
         "episode_index": episode,
+        "first_index": int(table["index"][0]),
         "dt_source": "nominal",
         "robot_type": dataset.info.get("robot_type"),
         "tasks": {str(i): dataset.tasks[i] for i in np.unique(task).tolist()},

@@ -124,3 +124,61 @@ def test_what_was_never_written_is_not_zero(tmp_path: Path) -> None:
             ok = replica["signals/x_ok"][:]
             assert (~ok).sum() == gaps
             assert (np.isnan(replica["signals/x"][:]) == ~ok).all()
+
+
+@pytest.mark.parametrize(
+    ("count", "shape", "reason"), [(50, (50,), "one length"), (101, (101,), "one length"), (100, (100, 1), "one axis")]
+)
+def test_times_must_match_the_rows(tmp_path: Path, count: int, shape: tuple, reason: str) -> None:
+    """Rows without a time, and times without a row, are no rows to drop."""
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        f["x"], f["t"] = np.ones(100), (np.arange(count) * 0.002).reshape(shape)
+        with pytest.raises(ValueError, match=reason), new_replica(tmp_path / "raw", "a", **CLOCK) as replica:
+            hdf5_to_raw(f, replica, {"x": "x"}, time="t")
+
+
+def test_markers_are_compared_as_the_file_holds_them(tmp_path: Path) -> None:
+    """-99.9 in FP64 marks FP32 readings; NaN fills what was not written; half a unit marks no integer."""
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        f["x"] = np.array([1, -99.9, 3], "f4")
+        partly = f.create_dataset("y", (30,), "f4", chunks=(10,), fillvalue=np.nan)
+        partly[:10] = 1
+        f["n"] = np.arange(3)
+        with new_replica(tmp_path / "raw", "a", **CLOCK) as replica:
+            hdf5_to_raw(f, replica, {"x": "x"}, group="x", missing=np.float64(-99.9))
+            hdf5_to_raw(f, replica, {"y": "y"}, group="y", missing=np.nan)
+            with pytest.raises(ValueError, match="is no value of int64"):
+                hdf5_to_raw(f, replica, {"n": "n"}, group="n", missing=0.5)
+    np.testing.assert_array_equal(replica["x/x_ok"][:], [True, False, True])
+    assert replica["y/y_ok"][:].sum() == 10
+
+
+def test_a_run_killed_in_space_set_aside_is_suspected(tmp_path: Path) -> None:
+    """HDF5 cannot tell unwritten rows of a contiguous array from zeros, so a warning is all there is."""
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        for name in ("q", "v"):
+            f.create_dataset(name, (100, 2), "f8")[:40] = 1
+        with (
+            pytest.warns(UserWarning, match="killed while writing"),
+            new_replica(tmp_path / "raw", "a", **CLOCK) as replica,
+        ):
+            hdf5_to_raw(f, replica, {"q": "q", "v": "v"})
+
+
+def test_arrays_kept_in_another_file_are_refused(tmp_path: Path) -> None:
+    """What an external file lacks reads as zeros."""
+    np.ones(10).tofile(tmp_path / "x.raw")
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        f.create_dataset("x", (100,), "f8", external=[(str(tmp_path / "x.raw"), 0, 800)])
+        with pytest.raises(ValueError, match="kept in other files"), new_replica(tmp_path / "raw", "a", **CLOCK) as r:
+            hdf5_to_raw(f, r, {"x": "x"})
+
+
+def test_notes_in_bytes_are_text(tmp_path: Path) -> None:
+    """h5py and MATLAB write strings of fixed length."""
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        f["x"] = np.ones(3)
+        f["x"].attrs["units"] = np.bytes_("N m")
+        with new_replica(tmp_path / "raw", "a", **CLOCK) as replica:
+            hdf5_to_raw(f, replica, {"x": "x"})
+    assert replica["signals/x"].attrs["units"] == "N m"

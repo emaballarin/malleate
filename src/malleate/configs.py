@@ -20,6 +20,11 @@ def squash(key: str) -> str:
     return re.sub(r"[-_]", "", key).lower()
 
 
+def spelling(key: str) -> str:
+    """Return an MDP key as it is kept here: lower case, with hyphens."""
+    return key.strip().lower().replace("_", "-")
+
+
 @dataclass(frozen=True, slots=True)
 class Mdp:
     """GROMACS run parameters. Values stay text; what a file leaves out is not here.
@@ -36,6 +41,8 @@ class Mdp:
         for key, value in self.options.items():
             if not key.strip() or not value.strip() or re.search(r"[=;\n]", key):
                 raise ValueError(f"not an MDP option: {key!r} = {value!r}")
+            if (key, value) != (spelling(key), value.strip()):
+                raise ValueError(f"{key!r} = {value!r}: write {spelling(key)!r} = {value.strip()!r}")
             if re.search(r"[;\n]", value):
                 raise ValueError(f"{key}: an MDP value cannot hold {value!r}")
             if squash(key) in seen:
@@ -46,14 +53,14 @@ class Mdp:
     def parse(cls, text: str) -> Mdp:
         """Read `key = value` lines; leave out empty values, which mean the default."""
         pairs = []
-        for number, line in enumerate(text.splitlines(), 1):
+        for number, line in enumerate(text.split("\n"), 1):
             if not (line := line.partition(";")[0].strip()):
                 continue
             key, equals, value = (part.strip() for part in line.partition("="))
             if not equals or not key:
                 raise ValueError(f"line {number} is not `key = value`: {line!r}")
             if value:
-                pairs.append((key.lower().replace("_", "-"), value))
+                pairs.append((spelling(key), value))
         options = dict(pairs)
         if len(options) < len(pairs):
             keys = [k for k, _ in pairs]
@@ -96,13 +103,13 @@ class Plumed:
     @classmethod
     def parse(cls, text: str) -> Plumed:
         """Read the file as PLUMED does, without knowing the keywords of any action."""
-        actions = []
-        for words in plumed_lines(text):
-            action = make_action(words)
-            if action.name == "ENDPLUMED":
-                break
-            actions.append(action)
-        return cls(tuple(actions))
+        return cls(tuple(read_actions(text)))
+
+    def __post_init__(self) -> None:
+        """Refuse actions that PLUMED would read as others, once written."""
+        for action in self.actions:
+            if [*read_actions(render_action(action))] != [action]:
+                raise ValueError(f"PLUMED cannot read this back as it is: {action}")
 
     def render(self) -> str:
         """Write one action per line."""
@@ -133,7 +140,7 @@ def plumed_words(line: str, depth: int) -> tuple[list[str], int]:
 def plumed_lines(text: str) -> Iterator[list[str]]:
     """Join `...` blocks and braces that span lines; yield the words of each action."""
     words, depth, inside = [], 0, False
-    for line in text.splitlines():
+    for line in text.split("\n"):  # and at no other character, as PLUMED does
         if not (line := line.partition("#")[0].strip()):
             continue
         joins = depth > 0
@@ -158,6 +165,15 @@ def plumed_lines(text: str) -> Iterator[list[str]]:
         yield words
 
 
+def read_actions(text: str) -> Iterator[Action]:
+    """Yield the actions of an input, up to `ENDPLUMED`."""
+    for words in plumed_lines(text):
+        action = make_action(words)
+        if action.name == "ENDPLUMED":
+            return
+        yield action
+
+
 def make_action(words: list[str]) -> Action:
     """Name the parts of one action; names and keywords ignore case."""
     label = None
@@ -167,7 +183,7 @@ def make_action(words: list[str]) -> Action:
     for word in words[1:]:
         key, equals, value = word.partition("=")
         if not equals:
-            flags.append(word)
+            flags.append(word if re.search(r"[\s{}]", word) else word.upper())
         elif key.upper() in options:
             raise ValueError(f"{words[0]}: {key} is given twice")
         else:

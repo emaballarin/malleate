@@ -27,7 +27,9 @@ from .rawstore import PICOSECONDS
 from .rawstore import place_on_clock
 from .rawstore import read_blocks
 from .rawstore import write_array
+from .rawstore import write_series
 from .windowpack import check
+from .windowpack import EXACT
 from .windowpack import publish
 
 BLOCK = 32 << 20  # bytes of values written at once
@@ -35,11 +37,16 @@ BLOCK = 32 << 20  # bytes of values written at once
 
 @dataclass(frozen=True)
 class Colvar:
-    """A COLVAR file: column names, FP64 values by row, and the header's constants."""
+    """A COLVAR file: column names, FP64 values by row, and the header's constants.
+
+    `gaps` tells that any NaN in it is written in capitals, as `raw_to_colvar` marks
+    missing readings. PLUMED writes its own results in small letters.
+    """
 
     fields: tuple[str, ...]
     values: np.ndarray
     constants: dict[str, str]
+    gaps: bool = False
 
     def __getitem__(self, field: str) -> np.ndarray:
         """Return one column."""
@@ -80,15 +87,34 @@ def read_segment(data: bytes) -> Colvar:
         values = np.loadtxt(io.BytesIO(data), ndmin=2)
     if values.size and values.shape[1] != len(fields):
         raise ValueError(f"rows have {values.shape[1]} columns, not {len(fields)}")
-    return Colvar(fields, values.reshape(-1, len(fields)), constants)
+    values = values.reshape(-1, len(fields))
+    gaps = bool(np.isnan(values).any()) and not re.search(rb"(?m)^[^#\n]*(?:nan|NaN)", data)
+    return Colvar(fields, values, constants, gaps)
+
+
+def split_restarts(data: bytes, source: str | Path) -> bytes:
+    """Drop the half line that a killed run left before the header of the run that went on.
+
+    PLUMED appends to the file, so the header follows the last character written.
+    """
+    kept, start, at = [], 0, data.find(b"#! FIELDS")
+    while at >= 0:
+        line = data.rfind(b"\n", 0, at) + 1
+        cut = data[line:at].strip()
+        if cut and not cut.startswith(b"#"):
+            warnings.warn(f"{source}: dropped a line that a killed run cut short", stacklevel=3)
+            kept.append(data[start:line])
+            start = at
+        at = data.find(b"#! FIELDS", at + 1)
+    return b"".join([*kept, data[start:]]) if kept else data
 
 
 def read_colvar(source: str | Path) -> Colvar:
     """Read a COLVAR file, plain or gzipped, and join the pieces that restarts leave.
 
     A restarted run repeats the header, and the rows since its checkpoint. The later
-    rows are kept, since they belong to the trajectory that went on. A last line without
-    a newline was cut short, and is dropped as PLUMED does.
+    rows are kept, since they belong to the trajectory that went on. A line that was cut
+    short, by the end of the file or by the header of a restart, is dropped.
     """
     data = Path(source).read_bytes()
     if data.startswith(b"\x1f\x8b"):
@@ -96,7 +122,7 @@ def read_colvar(source: str | Path) -> Colvar:
     whole = data.rfind(b"\n") + 1
     if data[whole:].strip():
         warnings.warn(f"{source}: dropped an unfinished last line", stacklevel=2)
-    data = data[:whole]
+    data = split_restarts(data[:whole], source)
     starts = [at for at, words in directives(data) if words[:1] == ["FIELDS"]]
     before = data[: starts[0]].splitlines() if starts else [b"no header"]
     if any(line.strip() and not line.strip().startswith(b"#") for line in before):
@@ -109,7 +135,8 @@ def read_colvar(source: str | Path) -> Colvar:
         if len(piece.values):
             earlier = values[values[:, 0] < piece.values[0, 0]]
             values = np.concatenate([earlier, piece.values])
-    return Colvar(first.fields, values, first.constants)
+    gaps = all(p.gaps or not np.isnan(p.values).any() for p in pieces)
+    return Colvar(first.fields, values, first.constants, gaps)
 
 
 def colvar_to_raw(
@@ -126,7 +153,8 @@ def colvar_to_raw(
     Each column becomes a variable of shape (time,). `variables` chooses and names them:
     a list of columns becomes one variable of shape (time, columns). A periodic domain
     becomes `range`, with `reduce` set to `circular`. Units are not in the file: give
-    them in `attributes`, by variable, and `time_unit` if the input changed it.
+    them in `attributes`, by variable, and `time_unit` if the input changed it. `NAN` in
+    capitals marks a gap; the `nan` of a diverged result stays as it is, unmasked.
     """
     table = read_colvar(source)
     # PLUMED prints times with 6 decimals
@@ -146,7 +174,11 @@ def colvar_to_raw(
             notes |= {"range": ends, "reduce": "circular"}
         x = np.stack([table[c] for c in fields], axis=1)
         x = x[:, 0] if isinstance(columns, str) else x
-        write_array(out, name, x, **notes | dict((attributes or {}).get(name, {})))
+        notes |= dict((attributes or {}).get(name, {}))
+        if table.gaps:
+            write_series(out, name, lambda lo, hi, x=x: (x[lo:hi], ~np.isnan(x[lo:hi])), np.arange(len(x)), notes)
+        else:
+            write_array(out, name, x, **notes)
     return out
 
 
@@ -202,7 +234,10 @@ def raw_to_colvar(replica: zarr.Group, target: str | Path, variables: Sequence[s
             time = t0 + (offset + every * np.arange(lo, hi)) * dt
             columns = [np.round(time, 9)]
             for (array, _), (x, *parts) in zip(readers, block, strict=True):
-                check(x, parts, array, lo, 2**63)
+                ok = check(x, parts, array, lo, EXACT if parts else 2**63)
+                x = x.astype("u1") if x.dtype == bool else x  # PLUMED reads numbers only
+                if ok is not None:
+                    x = np.where(ok, x, x.dtype.type(np.nan) if x.dtype.kind == "f" else np.nan)
                 columns += list(x.reshape(hi - lo, -1).T)
             frame = pl.DataFrame(dict(zip(names, columns, strict=True)))
             floats = pl.selectors.float()

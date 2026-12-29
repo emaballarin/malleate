@@ -29,9 +29,10 @@ from .rawstore import seal_of
 from .rawstore import SeriesWriter
 from .rawstore import shard_cuts
 from .windowpack import check
+from .windowpack import EXACT
 
-EXACT = 2**53  # integers beyond it do not fit in FP64, which holds them where there are gaps
 ALIKE = 1e-4  # of the largest value: how closely a block and its half must agree
+OWN = {"complete", "arrays"}  # attributes that every replica gets for itself
 OF_THE_WHOLE = {"absent_rows"}  # attributes of a group that are false of a part of it
 
 
@@ -127,7 +128,7 @@ def parent_of(replica: zarr.Group, array: zarr.Array) -> zarr.Group:
 
 def notes_of_piece(node: zarr.Group, start: int, *, whole: bool) -> dict[str, object]:
     """Return the attributes that a replica, or a group, hands to a piece starting at a step."""
-    notes = {k: v for k, v in node.attrs.asdict().items() if k != "complete" and (whole or k not in OF_THE_WHOLE)}
+    notes = {k: v for k, v in node.attrs.asdict().items() if k not in OWN and (whole or k not in OF_THE_WHOLE)}
     if start and "dt" in notes:
         notes["t0"] = notes.get("t0", 0.0) + start * notes["dt"]
     if "offset" in notes:
@@ -221,7 +222,7 @@ def derive(
             wide = whole.reshape(whole.shape + (1,) * (y.ndim - 1))
             ok = np.broadcast_to(wide, y.shape) if y.dtype.kind not in "fc" else np.isfinite(y) | wide
             writer.append(y, None if whole.all() else ok)
-        return writer.close()
+        array = writer.close()
     except BaseException:
         for leftover in (leaf, f"{leaf}_ok"):
             if leftover in group:
@@ -229,6 +230,10 @@ def derive(
         if created:
             del replica[parent]
         raise
+    if "arrays" in replica.attrs:  # finished: `verify` should miss the new ones too
+        new = {name, f"{name}_ok"} & {path_in(replica, a) for a in arrays(replica)}
+        replica.update_attributes({"arrays": sorted({*replica.attrs["arrays"], *new})})
+    return array
 
 
 def clear_unfinished(replica: zarr.Group, name: str, *, replace_unfinished: bool) -> None:

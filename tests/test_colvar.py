@@ -224,3 +224,36 @@ def test_pack_without_a_store_on_disk_and_back_to_text(tmp_path: Path) -> None:
     table = read_colvar(tmp_path / "C")
     assert table["time"][:3].tolist() == [0.0, 0.1, 0.2]
     np.testing.assert_allclose(table["d1"][3:5], want, rtol=1e-6)
+
+
+def test_gaps_go_out_and_come_back(tmp_path: Path) -> None:
+    """Missing integers and flags are NAN in the file, and gaps with the same seals after a round trip."""
+    ok = np.array([True, True, False, True])
+    with new_replica(tmp_path / "raw", "r", dt=0.5, dt_unit="ps") as replica:
+        group = replica.create_group("colvar")
+        for name, x in {"n": np.array([7, 8, 0, 5]), "x": np.array([0.1, 0.2, np.nan, 0.4]), "up": ok}.items():
+            write_array(group, name, x)
+            write_array(group, f"{name}_ok", ok)
+        write_array(group, "flag", ok)
+    raw_to_colvar(replica, tmp_path / "C", [f"colvar/{k}" for k in ("n", "x", "up", "flag")])
+    rows = [line.split() for line in (tmp_path / "C").read_text().splitlines() if line[0] != "#"]
+    assert rows[2] == ["1.0", "NAN", "NAN", "NAN", "0"] and rows[0][1:] == ["7.0", "0.1", "1.0", "1"]
+    with new_replica(tmp_path / "raw", "back", dt=0.5, dt_unit="ps") as back:
+        colvar_to_raw(tmp_path / "C", back)
+    for name in ("x", "x_ok"):
+        assert back["colvar"][name].attrs["sha256"] == replica["colvar"][name].attrs["sha256"]
+    assert "flag_ok" not in back["colvar"]
+
+
+def test_a_diverged_result_is_not_a_gap(tmp_path: Path) -> None:
+    """PLUMED writes `nan` in small letters: it stays, unmasked, and stops a pack."""
+    group = load(tmp_path, HEAD + " 0.0 1 1\n 0.5 nan 1\n 1.0 2 1\n")
+    assert np.isnan(group["a"][1]) and "a_ok" not in group
+
+
+def test_a_killed_run_that_went_on(tmp_path: Path) -> None:
+    """PLUMED appends its header to the half line: the half goes, and the later rows are kept."""
+    cut = HEAD + rows(0, 5) + " 3.000000 6.0000" + HEAD + rows(4, 9, shift=0.5)
+    with pytest.warns(UserWarning, match="cut short"):
+        group = load(tmp_path, cut)
+    np.testing.assert_array_equal(group["a"][:], [0, 1, 2, 3, *(np.arange(4, 10) + 0.5)])

@@ -20,9 +20,14 @@ from malleate.rawstore import verify
 from malleate.rawstore import write_array
 
 GOLDEN = (
-    2,
-    "a-865820fda3b323d0.safetensors",
+    3,
+    "a-2899aa7a6f162514.safetensors",
     "46774d4d863544e7d132d10db41950d41ebe3f3f03a02f7420e7e8b4770e6e03",
+)
+# without gaps: two variables in FP64, one of them integers
+GOLDEN_WHOLE = (
+    "a-ea4cf69b960e2ad0.safetensors",
+    "0016fdf441d41c91f17a177aa1ba61b8a5c0e994020f6413579d0ba6c107c633",
 )
 SIGNED = {"reduce": "circular", "range": [-np.pi, np.pi]}
 
@@ -155,7 +160,10 @@ def test_lost_mask_is_refused(tmp_path: Path) -> None:
     """Data with gaps cannot pass as complete when its mask is gone."""
     write_raw(tmp_path / "raw", 0, gaps=True)
     del zarr.open_group(tmp_path / "raw")["a/fast/pos_ok"]
-    with pytest.raises(ValueError, match="not finite"):
+    with pytest.raises(ValueError, match="pos_ok is lost"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
+    del zarr.open_group(tmp_path / "raw")["a"].attrs["arrays"]  # as in a store that does not list them
+    with pytest.raises(ValueError, match="not finite, first at step"):
         wp.build_pack(tmp_path / "raw", tmp_path, ["fast/pos"])
 
 
@@ -509,7 +517,8 @@ def test_pack_to_raw_and_back(tmp_path: Path, gaps: bool) -> None:
 def test_files_change_only_with_the_format(tmp_path: Path) -> None:
     """Fixed inputs give fixed bytes: if this fails, raise PACK_FORMAT and update it.
 
-    Eighths averaged over 2 or 4 readings are exact, so the bytes hold on any machine.
+    Eighths averaged over 2 or 4 readings are exact, so the bytes hold on any machine. What
+    only changes the last digits of a sum therefore goes unnoticed.
     """
     x, ok = np.arange(48.0).reshape(16, 3) / 8, np.arange(16) % 8 < 6
     gappy = np.where(ok[:, None], x, np.nan)
@@ -517,6 +526,10 @@ def test_files_change_only_with_the_format(tmp_path: Path) -> None:
     pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=4, average=4)
     entry = wp.read_spec(pack)["replicas"]["a"]
     assert (wp.PACK_FORMAT, entry["file"], entry["sha256"]) == GOLDEN
+    write_one(tmp_path / "whole", b=(x, {}), a=(np.arange(16), {}))
+    pack = wp.build_pack(tmp_path / "whole", tmp_path, ["g/b", "g/a"], every=2, dtype="<f8")
+    entry = wp.read_spec(pack)["replicas"]["a"]
+    assert (entry["file"], entry["sha256"]) == GOLDEN_WHOLE
 
 
 def test_many_replicas_need_few_open_files(tmp_path: Path) -> None:
@@ -545,3 +558,104 @@ def test_only_series_are_packed(tmp_path: Path) -> None:
         write_array(group, "height", np.ones(4), dimensions=["height"])
     with pytest.raises(ValueError, match="g/height is not a time series"):
         wp.build_pack(tmp_path / "raw", tmp_path / "packs", ["g/x", "g/height"])
+
+
+def test_the_order_of_variables_changes_no_file(tmp_path: Path) -> None:
+    """Two packs that ask for the same in another order share a file with one SHA-256."""
+    write_one(tmp_path / "raw", x=(np.arange(9.0), {}), y=(np.arange(9.0) ** 2, {}))
+    entries = []
+    for k, names in enumerate((["g/x", "g/y"], ["g/y", "g/x"])):
+        pack = wp.build_pack(tmp_path / "raw", tmp_path / f"p{k}", names)
+        entries.append(wp.read_spec(pack)["replicas"])
+        batch = wp.Windows(pack, ["a"], n=1, lag=1)[np.arange(9)]
+        np.testing.assert_array_equal(batch.x["g/y"][:, 0], np.arange(9) ** 2)
+    assert entries[0] == entries[1]
+
+
+def test_names_of_moments_are_taken(tmp_path: Path) -> None:
+    """A variable called like the stored mean of another would be overwritten by it."""
+    write_one(tmp_path / "raw", **{"wind": (np.arange(4.0), {}), "wind.mean": (np.arange(4.0), {})})
+    with pytest.raises(ValueError, match="rename the variable"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["g/wind.mean", "g/wind"])
+    assert len(wp.Windows(wp.build_pack(tmp_path / "raw", tmp_path, ["g/wind.mean"]), ["a"], 1, 1)) == 4
+
+
+@pytest.mark.parametrize(
+    ("x", "attributes", "options", "reason"),
+    [
+        (2**24 + np.arange(8), {"reduce": "last"}, {"every": 4, "average": 4}, "would be rounded"),
+        (np.full(8, 1e308), {"reduce": "mean"}, {"every": 4, "average": 4, "dtype": "<f8"}, "overflow"),
+        (np.arange(8) * 1j, {}, {}, "complex"),
+        (np.arange(8.0), {}, {"dtype": "<i8"}, "dtype one of"),
+        (np.arange(8.0), {"reduce": "mean"}, {"every": 4, "average": 4, "min_block": 50}, "min_block must be"),
+        (np.arange(8.0), {}, {"replicas": []}, "no replicas"),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:overflow:RuntimeWarning")
+def test_values_that_would_change_unseen_are_refused(tmp_path: Path, x, attributes, options, reason) -> None:
+    """Rounded, truncated, overflowing or missing values stop the build."""
+    write_one(tmp_path / "raw", x=(x, attributes))
+    with pytest.raises(ValueError, match=reason):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], **options)
+
+
+def test_clocks_are_whole_numbers(tmp_path: Path) -> None:
+    """A group read every 2.5 steps cannot be, and NumPy's integers are integers."""
+    write_one(tmp_path / "raw", x=(np.arange(8.0), {}))
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=np.int64(2))
+    assert len(wp.Windows(pack, ["a"], n=1, lag=2)) == 4
+    zarr.open_group(tmp_path / "raw")["a/g"].update_attributes({"every": 2.5})
+    with pytest.raises(ValueError, match="whole numbers of steps"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=5)
+
+
+def test_a_mask_must_fit_its_variable(tmp_path: Path) -> None:
+    """A mask of another length is named, instead of a seal that never broke."""
+    write_one(tmp_path / "raw", x=(np.arange(8.0), {}))
+    replica = zarr.open_group(tmp_path / "raw")["a"]
+    write_array(replica.create_group("h"), "x", np.arange(8.0))
+    write_array(replica["h"], "x_ok", np.ones(9, bool))
+    with pytest.raises(ValueError, match="do not match"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["h/x"])
+
+
+def test_fractions_mean_what_they_say(tmp_path: Path) -> None:
+    """55 of 100 readings are 0.55 of them, although 0.55 * 100 is a little more than 55."""
+    ok = np.arange(100) < 55
+    write_one(tmp_path / "raw", x=(np.where(ok, 1.0, np.nan), {"reduce": "mean"}), x_ok=(ok, {}))
+    options = {"every": 100, "average": 100}
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], min_block=0.55, **options)
+    assert wp.Windows(pack, ["a"], 1, 100)[[0]].x["g/x"].item() == 1
+    with pytest.raises(ValueError, match="no window fits"):
+        wp.Windows(wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], min_block=0.56, **options), ["a"], 1, 100)
+    write_one(tmp_path / "wide", x=(np.where(ok, 1.0, np.nan)[None], {}), x_ok=(ok[None], {}))
+    pack = wp.build_pack(tmp_path / "wide", tmp_path, ["g/x"])
+    assert len(wp.Windows(pack, ["a"], 1, 1, min_present=0.55)) == 1
+
+
+def test_a_channel_never_read_has_no_statistics(tmp_path: Path) -> None:
+    """Its mean is unknown, not 0, and the other channels keep theirs."""
+    x, ok = np.arange(8.0).reshape(4, 2), np.ones((4, 2), bool)
+    x[:, 1], ok[:, 1] = np.nan, False
+    write_one(tmp_path / "raw", x=(x, {}), x_ok=(ok, {}))
+    mean, std = wp.statistics(wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"]), ["a"])["g/x"]
+    np.testing.assert_array_equal(mean, [3, np.nan])
+    np.testing.assert_allclose(std, [5**0.5, np.nan])
+
+
+def test_a_boolean_index_is_refused(tmp_path: Path) -> None:
+    """As integers, True and False would mean the windows 1 and 0."""
+    write_one(tmp_path / "raw", x=(np.arange(4.0), {}))
+    windows = wp.Windows(wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"]), ["a"], 1, 1)
+    for index in (np.array([True, False, True, True]), np.array([0.7])):
+        with pytest.raises(IndexError, match="expected integers"):
+            windows[index]
+
+
+def test_messages_name_the_base_step(tmp_path: Path) -> None:
+    """Row 7 of a group read every 10 steps from step 5 is step 75."""
+    x = np.where(np.arange(9) == 7, np.nan, 1.0)
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ms") as replica:
+        write_array(replica.create_group("g", attributes={"every": 10, "offset": 5}), "x", x)
+    with pytest.raises(ValueError, match="first at step 75 "):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=10, offset=5)

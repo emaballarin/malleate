@@ -165,3 +165,71 @@ def test_unreadable_datasets_say_why(tmp_path: Path) -> None:
 def test_imported_episodes_verify(tmp_path: Path) -> None:
     """Every array of an episode is sealed."""
     assert verify(load(read_lerobot(SAMPLE), 2, tmp_path / "raw")) == {}
+
+
+def rewrite(root: Path, file: str, change) -> None:
+    """Change a Parquet file of a dataset."""
+    table = pl.read_parquet(root / file)
+    change(table).write_parquet(root / file)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda t: t[:2], "total_episodes 3"),
+        (lambda t: pl.concat([t, t[:1]]), "listed twice"),
+        (lambda t: t.with_columns(length=pl.lit(5, pl.Int64)), "total_frames 63"),
+    ],
+)
+def test_metadata_must_be_complete(tmp_path: Path, change, reason: str) -> None:
+    """Episodes that the metadata lost, or lists twice, are not a smaller dataset."""
+    root = shutil.copytree(SAMPLE, tmp_path / "x")
+    rewrite(root, "meta/episodes/chunk-000/file-000.parquet", change)
+    with pytest.raises(ValueError, match=reason):
+        read_lerobot(root)
+
+
+def test_a_file_written_anew_is_read_anew(tmp_path: Path) -> None:
+    """The last data file stays in memory, but not longer than on disk."""
+    root = shutil.copytree(SAMPLE, tmp_path / "x")
+    before = load(read_lerobot(root), 0, tmp_path / "one")["frames/action"][:]
+    rewrite(root, DATA, lambda t: t.with_columns(pl.col("action") + 1))
+    after = load(read_lerobot(root), 0, tmp_path / "two")["frames/action"][:]
+    np.testing.assert_allclose(after, before + 1)
+
+
+def test_rows_of_other_lengths_do_not_even_out(tmp_path: Path) -> None:
+    """Rows of 2 and 4 numbers make no two rows of 3."""
+    root = shutil.copytree(SAMPLE, tmp_path / "x")
+
+    def shift(table: pl.DataFrame) -> pl.DataFrame:
+        """Move a number from the second row to the third."""
+        rows = [[*r] for r in table["observation.state"].to_list()]
+        rows[2].insert(0, rows[1].pop())
+        return table.with_columns(pl.Series("observation.state", rows, pl.List(pl.Float32)))
+
+    rewrite(root, DATA, shift)
+    with pytest.raises(ValueError, match="rows that are not of shape"):
+        load(read_lerobot(root), 0, tmp_path / "raw")
+
+
+def test_stamps_of_a_fast_recorder(tmp_path: Path) -> None:
+    """1% of a step is the limit also at 1000 frames per second, where LeRobot allows 10%."""
+    root = shutil.copytree(SAMPLE, tmp_path / "x")
+    info = json.loads((root / "meta/info.json").read_text())
+    (root / "meta/info.json").write_text(json.dumps(info | {"fps": 1000}))
+    exact = pl.col("frame_index").cast(pl.Float64) / 1000
+    rewrite(root, DATA, lambda t: t.with_columns(timestamp=exact))
+    load(read_lerobot(root), 0, tmp_path / "raw")
+    rewrite(root, DATA, lambda t: t.with_columns(timestamp=exact + 5e-5 * (pl.col("frame_index") == 7)))
+    with pytest.raises(ValueError, match="off their frame at 1000 fps"):
+        load(read_lerobot(root), 1, tmp_path / "raw")
+
+
+def test_names_given_by_place(tmp_path: Path) -> None:
+    """Some datasets map names to columns instead of listing them."""
+    root = shutil.copytree(SAMPLE, tmp_path / "x")
+    info = json.loads((root / "meta/info.json").read_text())
+    info["features"]["observation.state"]["names"] = {"z": 2, "x": 0, "y": 1}
+    (root / "meta/info.json").write_text(json.dumps(info))
+    assert load(read_lerobot(root), 0, tmp_path / "raw")["frames/observation.state"].attrs["fields"] == ["x", "y", "z"]

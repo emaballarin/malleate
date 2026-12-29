@@ -156,3 +156,33 @@ def test_splits_that_leave_no_training_set_are_refused(count: int, eval: float, 
     """Every set asked for gets a family, and training is one of them."""
     with pytest.raises(ValueError, match="train|do not fill"):
         draw_splits(map(str, range(count)), np.random.default_rng(0), eval=eval, test=test)
+
+
+def test_only_a_newline_ends_a_line() -> None:
+    """GROMACS and PLUMED do not stop a comment at a form feed or an exotic line separator."""
+    for mark in "\f\x85\u2028":
+        assert Mdp.parse(f"dt = 1 ; note{mark}nstlog = 7\n").options == {"dt": "1"}
+        assert len(Plumed.parse(f"a: CONSTANT VALUES=1 # note{mark}b: CONSTANT VALUES=2\n").actions) == 1
+    assert Mdp.parse("dt = 1\r\nnstlog = 7\r\n").options == {"dt": "1", "nstlog": "7"}
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: Mdp({"Ref_t": "300"}),
+        lambda: Mdp({"dt": "1\r"}),
+        lambda: Plumed((Action("PRINT", None, {"FILE": "a#b"}, ()),)),
+        lambda: Plumed((Action("print", None, {}, ()),)),
+        lambda: Plumed((Action("ENDPLUMED", None, {}, ()),)),
+        lambda: Plumed((Action("PRINT", None, {"ARG": "a}"}, ()),)),
+    ],
+)
+def test_what_would_not_read_back_is_refused(make) -> None:
+    """An edited configuration means the same once written, or does not exist."""
+    with pytest.raises(ValueError):
+        make()
+
+
+def test_flags_ignore_case() -> None:
+    """`nopbc` and `NOPBC` are one flag, as names and keywords are."""
+    assert Plumed.parse("d: distance atoms=1,2 nopbc") == Plumed.parse("d: DISTANCE ATOMS=1,2 NOPBC")

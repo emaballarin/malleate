@@ -10,6 +10,7 @@ that the recorder left out become gaps. Left out, and listed in `skipped`: text 
 dates that change in time, the bounds of the time axis, and variables on other axes.
 """
 
+from collections.abc import Callable
 from collections.abc import Hashable
 
 import numpy as np
@@ -17,6 +18,7 @@ import xarray as xr
 import zarr
 
 from .rawstore import ArrayWriter
+from .rawstore import BLOCK
 from .rawstore import PICOSECONDS
 from .rawstore import place_with_gaps
 from .rawstore import plain
@@ -36,7 +38,10 @@ UNITS = {
 }
 WORDS = {word: unit for unit, words in UNITS.items() for word in words.split()}
 PACKING = ("scale_factor", "add_offset", "_Unsigned")
-CONSUMED = {"_FillValue", "missing_value", "sha256", *PACKING}
+MARKERS = ("_FillValue", "missing_value")
+LIMITS = ("valid_range", "valid_min", "valid_max")
+UNWRITTEN = {"f4": 9.969209968386869e36, "f8": 9.969209968386869e36, "i4": -(2**31) + 1, "i8": -(2**63) + 2}
+CONSUMED = {"sha256", *MARKERS, *PACKING}
 EPOCH = "1970-01-01T00:00:00Z"
 
 
@@ -46,6 +51,8 @@ def times_of(dataset: xr.Dataset, time: str) -> tuple[np.ndarray, str, float, bo
     Dates count in seconds since 1970 UTC, whatever the file counts from.
     """
     axis = dataset[time].variable
+    if any(k in axis.attrs for k in PACKING):
+        axis = xr.decode_cf(xr.Dataset(coords={time: axis}), decode_times=False)[time].variable
     rounding = rounding_of(axis.values)
     if axis.dtype.kind in "iuf":
         word, _, since = str(axis.attrs.get("units", "")).partition(" since ")
@@ -70,34 +77,88 @@ def start_of(dataset: xr.Dataset, time: str = "time") -> float:
 
 def readings(name: Hashable, x: xr.Variable) -> tuple[np.ndarray, np.ndarray]:
     """Return the values of a variable by the CF rules, and which are not missing."""
-    for key in ("_FillValue", "missing_value"):
-        if np.asarray(x.attrs.get(key, 0)).dtype.kind not in "iuf":
-            raise ValueError(f"{name}: {key} is text, and would mark nothing")
-    x = x.load()
+    x = x.load().copy(deep=False)
+    for key in MARKERS:
+        if key in x.attrs:
+            marker = np.asarray(x.attrs[key])
+            if marker.dtype.kind not in "iuf":
+                raise ValueError(f"{name}: {key} is text, and would mark nothing")
+            if x.dtype.kind == "f":  # -99.9 in FP64 is no value of an FP32 array, but its rounding is
+                with np.errstate(over="ignore"):
+                    x.attrs[key] = marker.astype(x.dtype)
     seen = xr.decode_cf(xr.Dataset({name: x}), decode_times=False)[name]
     ok = seen.notnull().values
     values = seen.values if any(k in x.attrs for k in PACKING) else x.values
-    limits = x.attrs.get("valid_range", (None, None))
-    for key, limit, wrong in (
-        ("valid_min", limits[0], np.less),
-        ("valid_max", limits[1], np.greater),
-    ):
-        limit = np.asarray(x.attrs.get(key, limit))
-        if limit.dtype.kind in "iuf":
-            packed = limit.dtype == x.dtype
-            if out := int((ok & wrong(x.values if packed else values, limit)).sum()):
-                raise ValueError(
-                    f"{name}: {out} values beyond {key} {limit}. CF counts them as "
-                    "missing: set them so, or delete the attribute"
-                )
+    unwritten = UNWRITTEN.get(x.dtype.str[1:])
+    declared = any(k in {**x.encoding, **x.attrs} for k in MARKERS)
+    if unwritten is not None and not declared and (x.values == x.dtype.type(unwritten)).any():
+        raise ValueError(
+            f"{name}: some values are {unwritten:.7g}, which netCDF reads where nobody wrote. "
+            "Set it as `_FillValue`, and they become gaps"
+        )
+    check_limits(name, x, values, ok)
     return values, ok
+
+
+def check_limits(name: Hashable, x: xr.Variable, values: np.ndarray, ok: np.ndarray) -> None:
+    """Refuse values beyond the valid limits of a variable.
+
+    By CF, limits of packed data are in packed units, unless they are of the unpacked type.
+    A dataset that xarray decoded keeps the packing in `encoding`.
+    """
+    packing, packed = {**x.encoding, **x.attrs}, values
+    scale, shift = (float(np.asarray(packing.get(k, v)).item()) for k, v in (("scale_factor", 1), ("add_offset", 0)))
+    unsigned = str(packing.get("_Unsigned")).lower() == "true"
+    if x.dtype.kind in "iu":
+        packed = x.values.view(f"u{x.dtype.itemsize}") if unsigned else x.values
+    elif (scale, shift) != (1, 0):
+        packed = np.rint((values - shift) / scale)
+    both = x.attrs.get("valid_range", (None, None))
+    for key, limit, wrong in (("valid_min", both[0], np.less), ("valid_max", both[1], np.greater)):
+        if (limit := x.attrs.get(key, limit)) is None:
+            continue
+        limit = np.asarray(limit)
+        if limit.dtype.kind not in "iuf":
+            raise ValueError(f"{name}: {key} is text, and would exclude nothing")
+        within = values
+        if limit.dtype.kind in "iu":
+            within, bits = packed, 8 * np.dtype(packing.get("dtype", x.dtype)).itemsize
+            limit = np.asarray(int(limit) + 2**bits * (unsigned and limit < 0))
+        if out := int((ok & wrong(within, limit)).sum()):
+            raise ValueError(
+                f"{name}: {out} values beyond {key} {limit}. CF counts them as "
+                "missing: set them so, or delete the attribute"
+            )
 
 
 def notes(x: xr.Variable) -> dict[str, object]:
     """Return the attributes to keep, with how packed values were stored."""
-    kept = {k: v for k, v in x.attrs.items() if k not in CONSUMED}
-    packed = {f"packed_{k.strip('_')}": x.attrs[k] for k in PACKING if k in x.attrs}
+    packs = any(k in x.attrs for k in PACKING)
+    moved = {k for k in (*PACKING, *LIMITS) if k in x.attrs} if packs else set()
+    kept = {k: v for k, v in x.attrs.items() if k not in CONSUMED | moved}
+    packed = {f"packed_{k.strip('_')}": x.attrs[k] for k in moved}
     return plain(kept | packed | ({"packed_dtype": x.dtype.str} if packed else {}))
+
+
+def given_mask(
+    name: Hashable, x: xr.Variable, mask: xr.Variable, time: str
+) -> tuple[Callable[[dict], np.ndarray], bool]:
+    """Return how to read a mask that comes with its variable, and if it tells all gaps.
+
+    It then keeps its own axes, which may be fewer: those that `rawstore` allows.
+    """
+    if not set(mask.dims) <= set(x.dims):
+        raise ValueError(f"{name}_ok has axes that {name} lacks: {mask.dims}, {x.dims}")
+    mask = mask.transpose(time, ...)
+
+    def wide(part: dict) -> np.ndarray:
+        """Return rows of the mask, spread over all axes of its variable, by name."""
+        return mask.isel(part).set_dims(x.isel(part).sizes).values
+
+    size = max(1, BLOCK // max(1, x[{time: 0}].nbytes))
+    parts = [{time: slice(lo, lo + size)} for lo in range(0, x.sizes[time], size)]
+    alone = mask.dims == x.dims[: mask.ndim] and all((readings(name, x.isel(p))[1] | ~wide(p)).all() for p in parts)
+    return (lambda part: mask.isel(part).values) if alone else wide, alone
 
 
 def xarray_to_raw(
@@ -129,7 +190,8 @@ def xarray_to_raw(
 
     variables = {k: x for k, x in dataset.variables.items() if k != time}
     numeric = {k for k, x in variables.items() if x.dtype.kind in "fciub"}
-    numeric -= {dataset[time].attrs.get("bounds")}
+    numeric -= {dataset[time].attrs.get(k) for k in ("bounds", "climatology")}
+    numeric -= {k for k in numeric if time in variables[k].dims and " since " in str(variables[k].attrs.get("units"))}
     series = {k for k in numeric if time in variables[k].dims}
     masks = {f"{k}_ok" for k in series} & {k for k in series if dataset[k].dtype == bool}
     axes = {d for k in series for d in variables[k].dims}
@@ -143,15 +205,16 @@ def xarray_to_raw(
             continue
         if name in series:
             x = x.transpose(time, ...)
-            mask = f"{name}_ok" if f"{name}_ok" in masks else None
+            mask, alone = None, False
+            if f"{name}_ok" in masks:
+                mask, alone = given_mask(name, x, variables[f"{name}_ok"], time)
 
-            def read(lo: int, hi: int, x=x, name=name, mask=mask):
+            def read(lo: int, hi: int, x=x, name=name, mask=mask, alone=alone):
                 """Return rows of the source, and which of their values are readings."""
                 part = {time: slice(lo, hi)}
                 values, ok = readings(name, x.isel(part))
                 if mask is not None:
-                    given = variables[mask].transpose(time, ...).isel(part).values
-                    ok = ok & given.reshape(given.shape + (1,) * (ok.ndim - given.ndim))
+                    ok = mask(part) if alone else ok & mask(part)
                 return values, ok
 
             write_series(out, name, read, rows, notes(x), ("time", *x.dims[1:]))
@@ -164,6 +227,11 @@ def xarray_to_raw(
             writer = ArrayWriter(out, name, x.shape, values.dtype, notes(x), [*map(str, x.dims)])
             writer.append(values)
             writer.close()
+        elif name in numeric:
+            value, ok = readings(name, x)
+            constants[name] = value if ok else None
+            if "units" in x.attrs:
+                constants[f"{name}_units"] = x.attrs["units"]
         else:
             text = x.dtype.kind in "SUO"
             constants[name] = np.asarray(x.values.astype(str) if text else x.values)

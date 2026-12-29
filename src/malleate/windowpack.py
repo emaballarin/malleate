@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import mmap
+import operator
 import os
 import tempfile
 from collections.abc import Callable
@@ -34,7 +35,10 @@ from .rawstore import read_blocks
 from .rawstore import seal_of
 from .rawstore import write_array
 
-PACK_FORMAT = 2  # raise it whenever the same inputs would give different files
+PACK_FORMAT = 3  # raise it whenever the same inputs would give different files
+EXACT = 2**53  # integers beyond it do not fit in FP64
+KINDS = "<f4", "<f8"
+MOMENTS = ".count", ".mean", ".m2", ".n_ok", ".shortest_resultant"  # endings of what is stored beside a variable
 BLOCK = 32 << 20  # bytes of raw data handled at once; it affects rounding of moments
 DTYPES = {"F32": np.dtype("<f4"), "F64": np.dtype("<f8"), "I64": np.dtype("<i8")}
 CODES = {dtype: code for code, dtype in DTYPES.items()}
@@ -117,7 +121,11 @@ def plan_variable(replica: zarr.Group, name: str, spec: dict) -> dict:
     array, clock = replica[name], replica[name.rpartition("/")[0]].attrs
     if (axes := array.metadata.dimension_names) and axes[0] != "time":
         raise ValueError(f"{array.path} is not a time series: its axes are {axes}")
-    e, o = int(clock.get("every", 1)), int(clock.get("offset", 0))
+    if array.dtype.kind == "c":
+        raise ValueError(f"{array.path} is complex: store its real and imaginary parts as two variables")
+    e, o = clock.get("every", 1), clock.get("offset", 0)
+    if not (isinstance(e, int) and isinstance(o, int) and e > 0):
+        raise ValueError(f"{array.path}: every={e} and offset={o} must be whole numbers of steps")
     every, offset, average = spec["every"], spec["offset"], spec["average"]
     if every % e or (offset - o) % e or offset < o:
         raise ValueError(
@@ -128,11 +136,17 @@ def plan_variable(replica: zarr.Group, name: str, spec: dict) -> dict:
     names = [f"{name}_{m}" for m in dict.fromkeys(("ok", spec["mask"]))]
     if names[-1] not in replica and spec["mask"] != "ok":
         raise KeyError(f"mask {replica.name}/{names[-1]} does not exist")
+    if names[0] in replica.attrs.get("arrays", []) and names[0] not in replica:
+        raise ValueError(f"{replica.name}/{names[0]} is lost: it marked the gaps of {name}")
+    masks = [replica[m] for m in names if m in replica]
+    if wrong := [m.path for m in masks if m.shape != array.shape[: m.ndim]]:
+        raise ValueError(f"{wrong} do not match {array.path} of shape {array.shape}")
     window = max(1, average // e)
     rule = {k: array.attrs[k] for k in ("reduce", "range") if k in array.attrs}
     return {
         "array": array,
-        "masks": [replica[m] for m in names if m in replica],
+        "masks": masks,
+        "clock": (e, o),
         "begin": (offset - o) // e,
         "size": every // e,
         "window": window,
@@ -152,8 +166,14 @@ def file_key(plans: dict[str, dict], spec: dict) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def check(x: np.ndarray, parts: list[np.ndarray], array: zarr.Array, lo: int, limit: int) -> np.ndarray | None:
-    """Join the masks of one block, and refuse readings that are not finite or exact."""
+def check(
+    x: np.ndarray, parts: list[np.ndarray], array: zarr.Array, lo: int, limit: int, clock: tuple[int, int] = (1, 0)
+) -> np.ndarray | None:
+    """Join the masks of one block, and refuse readings that are not finite or exact.
+
+    The block starts at row `lo` of the array. `clock`, its `every` and `offset`, turns rows
+    into base steps for the message.
+    """
     ok = None
     for part in parts:
         if part.dtype != bool or part.shape != x.shape[: part.ndim]:
@@ -162,7 +182,7 @@ def check(x: np.ndarray, parts: list[np.ndarray], array: zarr.Array, lo: int, li
         ok = part if ok is None else ok & part
     bad = ~np.isfinite(x) if ok is None else ok & ~np.isfinite(x)
     if bad.any():
-        first = lo + int(np.argwhere(bad)[0, 0])
+        first = clock[1] + clock[0] * (lo + int(np.argwhere(bad)[0, 0]))
         raise ValueError(
             f"{array.path}: {int(bad.sum())} readings that should exist are not "
             f"finite, first at step {first} (diverged run or missing mask)"
@@ -182,7 +202,7 @@ def reduce_blocks(x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: f
     x = x.astype(np.float64)
     w = np.ones(x.shape, bool) if ok is None else ok
     count = w.sum(1)
-    enough = count >= max(1, math.ceil(min_block * x.shape[1]))
+    enough = count >= max(1, math.ceil(min_block * x.shape[1] - 1e-9))
 
     def mean(v: np.ndarray) -> np.ndarray:
         """Average the present entries of each block."""
@@ -207,8 +227,8 @@ def cast(y: np.ndarray, dtype: np.dtype, rule: dict, path: str) -> np.ndarray:
     """Convert to the pack's dtype, refusing overflow and staying inside the range."""
     with np.errstate(over="ignore"):
         out = y.astype(dtype)
-    if (np.isinf(out) & np.isfinite(y)).any():
-        raise ValueError(f"{path}: values overflow {dtype}, pack as '<f8'")
+    if np.isinf(out).any():  # readings are finite, so a mean or a cast went too far
+        raise ValueError(f"{path}: values overflow {dtype}" + ", pack as '<f8'" * (dtype.itemsize < 8))
     if rule.get("reduce") == "circular":
         lo, hi = (np.asarray(v, dtype) for v in rule["range"])
         out = np.where(out >= hi, lo, out)
@@ -246,7 +266,7 @@ class Moments:
 def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) -> None:
     """Write one replica's variables on the pack's clock, with their moments."""
     dtype, small, big = np.dtype(spec["dtype"]), {}, {}
-    for name, p in plans.items():
+    for name, p in sorted(plans.items()):  # a file does not depend on the order asked for
         shape = p["array"].shape[1:]
         big[name] = dtype, (steps, *shape)
         small[f"{name}.count"] = DTYPES["I64"], shape
@@ -255,11 +275,14 @@ def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) 
             small[f"{name}.n_ok"] = DTYPES["I64"], (steps,)
         if p["rule"].get("reduce") == "circular":
             small[f"{name}.shortest_resultant"] = DTYPES["F64"], (1,)
+    if both := small.keys() & big.keys():
+        raise ValueError(f"{both}: names ending in {', '.join(MOMENTS)} are taken, rename the variable")
     begins = write_header(f, small | big)
     for name, p in plans.items():
         array, size, window = p["array"], p["size"], p["window"]
         moments, n_ok, shortest = Moments(array.shape[1:]), [], 1.0
-        limit = 2 ** (np.finfo(dtype if window == 1 else "f8").nmant + 1)
+        single = window == 1 or p["rule"].get("reduce") == "last"  # values pass through, without a mean
+        limit = 2 ** (np.finfo(dtype if single else "f8").nmant + 1)
         width = size * math.prod(array.shape[1:]) * array.dtype.itemsize
         chunk = max(1, BLOCK // width)
         starts = [p["begin"] + i * size for i in range(0, steps, chunk)]
@@ -270,7 +293,7 @@ def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) 
         for lo, (x, *parts) in zip(cuts, zip(*readers, strict=True)):
             if not p["begin"] <= lo < end:
                 continue
-            ok = check(x, parts, array, lo, limit)
+            ok = check(x, parts, array, lo, limit, p["clock"])
             if window == 1:
                 y = x[::size] if ok is None else np.where(ok, x, np.nan)[::size]
             else:
@@ -336,10 +359,17 @@ def build_pack(
     needs a fraction `min_block` of its readings, else it counts as missing. Any number
     of processes may call this at once.
     """
+    every, offset, average = map(operator.index, (every, offset, average))
     if not 1 <= average <= every:
         raise ValueError(f"average must be between 1 and every={every}, got {average}")
+    if not 0 <= min_block <= 1 or dtype not in KINDS:
+        raise ValueError(f"min_block must be a fraction and dtype one of {KINDS}, got {min_block} and {dtype!r}")
+    if not variables or len(set(variables)) < len(variables):
+        raise ValueError(f"name each variable once, and at least one: {list(variables)}")
     root = open_raw(raw)
     names = sorted(root.group_keys() if replicas is None else set(replicas))
+    if not names:
+        raise ValueError("no replicas to pack")
     if unfinished := [r for r in names if not root[r].attrs.get("complete")]:
         raise ValueError(f"unfinished replicas, exclude or rewrite them: {unfinished}")
     spec = {
@@ -387,7 +417,8 @@ def verify_pack(pack: str | Path) -> list[str]:
 def statistics(pack: str | Path, replicas: Sequence[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return each variable's per-channel mean and standard deviation over replicas.
 
-    Pass training replicas only. Nothing is reread: packing stored the moments.
+    Pass training replicas only. Nothing is reread: packing stored the moments. A channel
+    that was never read has neither, and gets NaN.
     """
     found = {}
     for name in read_spec(pack)["variables"]:
@@ -398,7 +429,13 @@ def statistics(pack: str | Path, replicas: Sequence[str]) -> dict[str, tuple[np.
             if t[f"{name}.count"].shape != total.count.shape:
                 raise ValueError(f"{name}: {replica} differs in shape")
             total.add(*(np.asarray(t[f"{name}.{k}"]) for k in ("count", "mean", "m2")))
-        found[name] = total.mean, np.sqrt(total.m2 / np.maximum(total.count, 1))
+        if total is None:
+            raise ValueError("no replicas to take statistics of")
+        never = total.count == 0
+        found[name] = (
+            np.where(never, np.nan, total.mean),
+            np.sqrt(np.where(never, np.nan, total.m2) / np.maximum(total.count, 1)),
+        )
     return found
 
 
@@ -471,6 +508,10 @@ class Windows:
         self.every, self.offset = spec["every"], spec["offset"]
         self.variables, self.n = spec["variables"], n
         stride = self.every if stride is None else stride
+        if not replicas:
+            raise ValueError("no replicas to take windows from")
+        if not 0 <= min_present <= 1:
+            raise ValueError(f"min_present must be a fraction, got {min_present}")
         if n < 1 or min(lag, stride) < 1 or lag % self.every or stride % self.every:
             raise ValueError(f"lag and stride must be positive multiples of {self.every}")
         self.lag, self.stride = lag // self.every, stride // self.every
@@ -499,8 +540,8 @@ class Windows:
             if has_mask and min_present > 0:
                 width = {v: math.prod(tensors[v].shape[1:]) for v in self.variables}
                 present = sum(tensors.get(f"{v}.n_ok", w) for v, w in width.items())
-                usable = np.asarray(present >= min_present * sum(width.values()))
-                table = valid_starts(usable, n, self.lag, self.stride)
+                usable = np.asarray(present >= min_present * sum(width.values()) - 1e-9)
+                table = None if usable.all() else valid_starts(usable, n, self.lag, self.stride)
             self.tables.append(table)
             room = steps - (n - 1) * self.lag
             sizes.append(max(0, -(-room // self.stride)) if table is None else len(table))
@@ -529,7 +570,10 @@ class Windows:
 
     def __getitem__(self, index: Sequence[int] | np.ndarray) -> Batch:
         """Gather the windows at a one-dimensional array of indices."""
-        index = np.asarray(index, np.int64)
+        index = np.asarray(index)
+        if index.dtype.kind not in "iu" and index.size:
+            raise IndexError(f"expected integers, got {index.dtype}: np.flatnonzero turns a mask into them")
+        index = index.astype(np.int64)
         if index.ndim != 1 or (index < 0).any() or (index >= len(self)).any():
             raise IndexError(f"expected 1-D indices in [0, {len(self)})")
         replica = np.searchsorted(self.edges, index, side="right") - 1

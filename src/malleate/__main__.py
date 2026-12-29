@@ -27,7 +27,7 @@ def describe(root: zarr.Group) -> Iterator[str]:
         if not notes.get("complete"):
             yield f"{name}  UNFINISHED"
             continue
-        extra = {k: v for k, v in notes.asdict().items() if k not in {"dt", "dt_unit", "complete"}}
+        extra = {k: v for k, v in notes.asdict().items() if k not in {"dt", "dt_unit", "complete", "arrays"}}
         about = ", ".join(f"{k}={v}" for k, v in extra.items() if isinstance(v, str | int | float))
         yield f"{name}  step {notes['dt']:g} {notes['dt_unit']}" + (f", {about}" if about else "")
         series = [a for a in arrays(replica) if (a.metadata.dimension_names or ("time",))[0] == "time"]
@@ -58,10 +58,14 @@ def show(args: argparse.Namespace) -> int:
 def check(args: argparse.Namespace) -> int:
     """Compare a store with its seals, or a pack with its digests, which also caches it."""
     if is_pack(args.path):
-        damaged = verify_pack(args.path)
+        damaged, held = verify_pack(args.path), f"{len(read_spec(args.path)['replicas'])} replicas"
     else:
-        damaged = [f"{k}: {v}" for k, v in verify(open_raw(args.path)).items()]
-    print("\n".join(["damaged:", *damaged]) if damaged else "everything matches")
+        root = open_raw(args.path)
+        damaged = [f"{k}: {v}" for k, v in verify(root).items()]
+        held = f"{len(arrays(root))} arrays in {len([*root.group_keys()])} replicas"
+        if not arrays(root):
+            damaged.append("the store is empty")
+    print("\n".join(["damaged:", *damaged]) if damaged else f"{held}: everything matches")
     return bool(damaged)
 
 

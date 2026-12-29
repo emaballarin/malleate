@@ -6,6 +6,7 @@ no way back, for lack of a layout to aim at. `cf.raw_to_xarray(...).to_netcdf(..
 writes netCDF-4, which is HDF5 with the missing rules.
 """
 
+import warnings
 from collections.abc import Mapping
 
 import h5py
@@ -21,13 +22,26 @@ INTERNAL = {"CLASS", "NAME", "DIMENSION_LIST", "REFERENCE_LIST"}
 
 
 def check_written(x: h5py.Dataset, missing: float | None) -> None:
-    """Refuse an array with parts that were never written: HDF5 reads them as zeros."""
+    """Refuse an array with parts that were never written: HDF5 reads them as zeros.
+
+    It knows only of whole chunks, or a whole array if it has none. Rows that a killed run
+    left out of space already set aside look like rows of zeros.
+    """
     whole = x.id.get_space_status() == h5py.h5d.SPACE_STATUS_ALLOCATED
-    if (x.is_virtual or not whole) and (missing is None or x.fillvalue != missing):
+    told = missing is not None and np.array_equal(x.fillvalue, missing_of(x, missing), equal_nan=x.dtype.kind == "f")
+    if (x.is_virtual or x.external or not whole) and not told:
         raise ValueError(
             f"{x.name}: parts were never written, or are kept in other files, and read "
             f"as {x.fillvalue}. If that marks a gap, pass it as `missing`"
         )
+
+
+def missing_of(x: h5py.Dataset, missing: float) -> np.generic:
+    """Return the marker of a gap as the array holds it: -99.9 is another number in FP32."""
+    marker = np.asarray(missing).astype(x.dtype)
+    if x.dtype.kind in "iu" and marker != missing:
+        raise ValueError(f"{x.name}: {missing} is no value of {x.dtype}, and would mark nothing")
+    return marker[()]
 
 
 def hdf5_to_raw(
@@ -53,7 +67,10 @@ def hdf5_to_raw(
     like in `attributes`, by variable.
     """
     arrays = {name: source[path] for name, path in variables.items()}
-    lengths = {name: x.shape[0] if x.ndim else 0 for name, x in arrays.items()}
+    if time is not None and source[time].ndim != 1:
+        raise ValueError(f"{time}: times have one axis, not shape {source[time].shape}")
+    timed = arrays | ({"the times": source[time]} if time is not None else {})
+    lengths = {name: x.shape[0] if x.ndim else 0 for name, x in timed.items()}
     if len(set(lengths.values())) != 1:
         raise ValueError(f"one length per group, got {lengths}: import them apart")
     start, stop, step = rows.indices(min(lengths.values()))
@@ -66,16 +83,20 @@ def hdf5_to_raw(
         check_written(source[time], None)
         times = source[time][start:stop]
         clock, places = place_with_gaps(replica, times, time_unit, rounding_of(times))
+    for x in arrays.values():
+        check_written(x, missing)
+    if missing is None and all((x[stop - 1] == x.fillvalue).all() for x in arrays.values()):
+        warnings.warn("every array ends in HDF5's fill value: was the run killed while writing?", stacklevel=2)
     out = replica.create_group(group, attributes=clock)
     for name, x in arrays.items():
-        check_written(x, missing)
+        marker = None if missing is None else missing_of(x, missing)
 
-        def read(lo: int, hi: int, x=x) -> tuple[np.ndarray, np.ndarray | None]:
+        def read(lo: int, hi: int, x=x, marker=marker) -> tuple[np.ndarray, np.ndarray | None]:
             """Return rows of the source, and which of their values are readings."""
             values = x[start + lo : start + hi]
-            if missing is None:
+            if marker is None:
                 return values, None
-            return values, ~(np.isnan(values) if np.isnan(missing) else values == missing)
+            return values, ~(np.isnan(values) if np.isnan(marker) else values == marker)
 
         found = {k: v for k, v in x.attrs.items() if k not in INTERNAL}
         notes = plain(found | dict((attributes or {}).get(name, {})))

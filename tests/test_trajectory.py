@@ -1,5 +1,6 @@
 """Check the trajectory importer on a run from MDAnalysisTests and on our own."""
 
+import warnings
 from pathlib import Path
 
 import MDAnalysis as mda
@@ -339,7 +340,7 @@ def test_bad_xtc_exports_leave_nothing(tmp_path: Path) -> None:
         (predicted(tmp_path / "b", x, units="A", **clock), "a.xtc", "in nm"),
         (predicted(tmp_path / "c", x[..., :2], **clock), "a.xtc", "in nm"),
         (predicted(tmp_path / "d", x * np.nan, **clock), "a.xtc", "not finite"),
-        (predicted(tmp_path / "g", x - 3e6, **clock), "a.xtc", "or beyond 8192 nm"),
+        (predicted(tmp_path / "g", x - 3e6, **clock), "a.xtc", "or beyond 999 nm"),
     ]
     boxed = predicted(tmp_path / "h", x, **clock)
     write_array(boxed["m"], "box", np.full((3, 3, 3), np.nan, "f4"), units="nm")
@@ -348,7 +349,7 @@ def test_bad_xtc_exports_leave_nothing(tmp_path: Path) -> None:
     write_array(named.create_group("topology"), "resids", np.ones(4, "i8"))
     named["topology"].attrs.update(dict.fromkeys(("names", "resnames"), ["C"] * 4))
     named["topology"].attrs["selection"] = "all"
-    cases.append((named, "a.xtc", "no room for positions beyond 1000 nm"))
+    cases.append((named, "a.xtc", "or beyond 999 nm"))
     gappy = predicted(tmp_path / "e", x, **clock)
     write_array(gappy["m"], "x_ok", np.ones((3, 4), bool))
     cases.append((gappy, "a.xtc", "has gaps"))
@@ -362,3 +363,136 @@ def test_bad_xtc_exports_leave_nothing(tmp_path: Path) -> None:
     raw_to_xtc(good, folder / "a.xtc", positions="m/x")
     with pytest.raises(FileExistsError, match="a.xtc"):
         raw_to_xtc(good, folder / "a.xtc", positions="m/x")
+
+
+SKEWED = {
+    "cube": np.eye(3),
+    "dodecahedron": np.array([[1, 0, 0], [0, 1, 0], [0.5, 0.5, 0.5**0.5]]),
+    "octahedron": np.array([[1, 0, 0], [1 / 3, 8**0.5 / 3, 0], [-1 / 3, 2**0.5 / 3, 6**0.5 / 3]]),
+}
+
+
+def write_run(folder: Path, x: np.ndarray, boxes: np.ndarray, size: int) -> tuple[Path, Path]:
+    """Write true positions as GROMACS might: each atom wrapped by itself. Chains of `size` atoms are bonded."""
+    count = x.shape[1]
+    u = mda.Universe.empty(count, count // size, atom_resindex=np.arange(count) // size, trajectory=True)
+    for name, values in (("name", ["C"] * count), ("resname", ["MOL"] * (count // size)), ("masses", np.ones(count))):
+        u.add_TopologyAttr(name, values)
+    u.add_TopologyAttr("resid", np.arange(count // size) + 1)
+    u.add_TopologyAttr("bonds", [(i, i + 1) for i in range(count) if (i + 1) % size])
+    with warnings.catch_warnings(action="ignore"):  # about fields of a PDB file that nothing here needs
+        u.atoms.write(str(folder / "run.pdb"), bonds="all")
+    with XTCFile(str(folder / "run.xtc"), "w") as f:
+        for k, (frame, box) in enumerate(zip(x, boxes, strict=True)):
+            inside = frame - np.floor(frame @ np.linalg.inv(box)) @ box
+            f.write(inside.astype("f4"), box.astype("f4"), k, float(k), 1000)
+    return folder / "run.pdb", folder / "run.xtc"
+
+
+def import_run(folder: Path, x: np.ndarray, boxes: np.ndarray, size: int) -> zarr.Group:
+    """Write such a run, and import it."""
+    files = write_run(folder, x, boxes, size)
+    with new_replica(folder / "raw", "a", dt=1, dt_unit="ps") as replica:
+        trajectory_to_raw(*files, replica, selection="all")
+    return replica["particles"]
+
+
+@pytest.mark.parametrize("shape", SKEWED)
+def test_molecules_are_followed_in_boxes_of_every_shape(tmp_path: Path, shape: str) -> None:
+    """Any move by less than half the shortest box vector comes back as it was, and molecules stay whole."""
+    rng, box = np.random.default_rng(0), 5 * SKEWED[shape]
+    steps = rng.normal(size=(20, 60, 1, 3))
+    steps *= 2.4 * rng.random((20, 60, 1, 1)) / np.linalg.norm(steps, axis=3, keepdims=True)  # nm, of 2.5
+    start = (rng.random((60, 1, 3)) @ box) + rng.normal(size=(60, 4, 3)) * 0.05
+    x = (start + np.concatenate([np.zeros((1, 60, 1, 3)), steps.cumsum(0)])).reshape(21, 240, 3)
+    group = import_run(tmp_path, x, np.repeat(box[None], 21, 0), 4)
+    got = group["positions"][:].astype("f8")
+    images = (x - got)[0] @ np.linalg.inv(box)  # each molecule may start in another image
+    np.testing.assert_allclose(images, np.rint(images), atol=1e-3)
+    np.testing.assert_allclose(got + np.rint(images) @ box, x, atol=0.002)
+    assert 0.45 < group.attrs["furthest_move"] < 0.5
+
+
+def test_a_box_told_by_other_vectors_moves_nothing(tmp_path: Path) -> None:
+    """A deformed box is described anew once it leans too far: the atoms stay where they are."""
+    box, rng = np.array([[4.0, 0, 0], [2, 4, 0], [0, 0, 4]]), np.random.default_rng(1)
+    x = (rng.random((40, 1, 3)) * 12 + rng.normal(size=(40, 2, 3)) * 0.05).reshape(80, 3)
+    other = box - [[0, 0, 0], [4, 0, 0], [0, 0, 0]]  # the second vector less the first spans the same lattice
+    group = import_run(tmp_path, np.repeat(x[None], 4, 0), np.array([box, box, other, other]), 2)
+    np.testing.assert_allclose(group["positions"][:], group["positions"][:1].repeat(4, 0), atol=0.0021)
+
+
+def test_molecules_longer_than_the_box_are_made_whole(tmp_path: Path) -> None:
+    """A stretched chain of 18 nm in a skewed box of 4 nm is whole in every frame."""
+    way = np.cumsum(np.tile([0.1, 0.08, 0.075], (120, 1)), 0)
+    x = way + np.arange(5)[:, None, None] * np.array([0.3, -0.2, 0.4])
+    group = import_run(tmp_path, x, np.repeat(4 * SKEWED["dodecahedron"][None], 5, 0), 120)
+    got = group["positions"][:].astype("f8")
+    np.testing.assert_allclose(got - got[:, :1], x - x[:, :1], atol=0.002)
+
+
+def test_every_molecule_of_a_solvated_protein_stays_whole(tmp_path: Path) -> None:
+    """Water that moves far in 100 ps chooses one image per molecule, not one per atom."""
+    add_run(tmp_path / "raw", "a", TPR, XTC, selection="all")
+    replica = zarr.open_group(tmp_path / "raw", mode="r")["a"]
+    x, box = (replica[f"particles/{k}"][:].astype("f8") for k in ("positions", "box"))
+    names = np.array(replica["topology"].attrs["resnames"])
+    water = x[:, names == "SOL"].reshape(10, -1, 4, 3)
+    assert np.linalg.norm(water - water[:, :, :1], axis=3).max() < 0.11
+    moves = np.diff(water.mean(2), axis=0)
+    nearer = np.stack([np.linalg.norm(moves - k @ box[0], axis=2) for k in np.array([*np.ndindex(3, 3, 3)]) - 1])
+    assert (np.linalg.norm(moves, axis=2) < nearer.min(0) + 0.01).all()
+
+
+def test_virtual_sites_and_a_late_start(tmp_path: Path) -> None:
+    """The fourth site of TIP4P water has no bond, yet stays in its molecule; the run starts at 100 ps."""
+    with new_replica(tmp_path / "raw", "a", dt=0.1, dt_unit="ps", t0=100) as replica:
+        trajectory_to_raw(RUN / "tip4p.tpr", RUN / "tip4p.xtc", replica, selection="all", timestep=0.002)
+    water = replica["particles/positions"][:].reshape(21, 221, 4, 3)
+    assert replica["topology"].attrs["names"][3] == "MW"
+    assert np.linalg.norm(water - water[:, :, :1], axis=3).max() < 0.11
+    assert replica["particles"].attrs["offset"] == 0
+    assert replica["topology/bonds"].shape == (2 * 221, 2)
+
+
+def test_a_topology_without_all_bonds_is_refused(tmp_path: Path) -> None:
+    """A PDB file lists some bonds only, and what is not listed cannot be made whole."""
+    box = np.repeat(4 * np.eye(3)[None], 3, 0)
+    topology, trajectory = write_run(tmp_path, np.random.default_rng(0).random((3, 12, 3)), box, 4)
+    lines = topology.read_text().splitlines(keepends=True)
+    bonds = [k for k, line in enumerate(lines) if line.startswith("CONECT")]
+    topology.write_text("".join(line for k, line in enumerate(lines) if k not in bonds[4:]))
+    with (
+        pytest.raises(ValueError, match="no bonds for 2 residues, such as MOL 2"),
+        new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ps") as replica,
+    ):
+        trajectory_to_raw(topology, trajectory, replica, selection="all")
+
+
+def test_step_0_need_not_be_at_time_0() -> None:
+    """A start time, or laps of the 32-bit counter, come from the first frame if it can tell them."""
+    steps = 50 * np.arange(5)
+    late = (100 + steps * 0.002).astype("f4").astype("f8")
+    np.testing.assert_allclose(clock_of(late, steps, 0.002)[0], 100 + steps * 0.002, rtol=1e-14)
+    laps = (2**33 + steps * 1000) * 0.002  # 17 us, where FP32 resolves 2 ps
+    got, _ = clock_of(laps.astype("f4").astype("f8"), steps * 1000, 0.002)
+    np.testing.assert_allclose(got, laps, rtol=1e-14)
+    with pytest.raises(ValueError, match="do not give the file's times"):
+        clock_of(late + 0.001, steps, 0.002)
+
+
+def test_exports_check_all_that_they_write(tmp_path: Path) -> None:
+    """The box has units too, residue numbers have a seal, and a topology may lack names."""
+    clock, x = {"dt": 1, "dt_unit": "ps"}, np.zeros((3, 4, 3))
+    boxed = predicted(tmp_path / "a", x, **clock)
+    write_array(boxed["m"], "box", np.full((3, 3, 3), 50, "f4"), units="A")
+    with pytest.raises(ValueError, match="a box in nm"):
+        raw_to_xtc(boxed, tmp_path / "a.xtc", positions="m/x")
+    named = predicted(tmp_path / "b", x, **clock)
+    resids = write_array(named.create_group("topology"), "resids", np.ones(4, "i8"), dimensions=["atom"])
+    assert raw_to_xtc(named, tmp_path / "b.xtc", positions="m/x") == [tmp_path / "b.xtc"]
+    named["topology"].attrs.update({"names": ["C"] * 4, "resnames": ["M"] * 4, "selection": "all"})
+    resids[1] = 7
+    with pytest.raises(ValueError, match="differ from what was sealed"):
+        raw_to_xtc(named, tmp_path / "c.xtc", positions="m/x")
+    assert {p.name for p in tmp_path.iterdir()} == {"a", "b", "b.xtc"}

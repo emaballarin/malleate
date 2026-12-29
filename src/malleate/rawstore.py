@@ -10,6 +10,7 @@ import json
 import math
 import os
 import tempfile
+import warnings
 import zipfile
 from collections.abc import Callable
 from collections.abc import Generator
@@ -18,6 +19,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
 from itertools import pairwise
+from itertools import product
 from pathlib import Path
 from typing import Literal
 
@@ -27,6 +29,9 @@ from zarr.codecs import BloscCodec
 from zarr.codecs import Crc32cCodec
 from zarr.codecs import ZstdCodec
 from zarr.codecs.numcodecs import PCodec
+from zarr.core.sync import sync
+from zarr.errors import ChunkNotFoundError
+from zarr.errors import ZarrUserWarning
 from zarr.storage import StoreLike
 from zarr.storage import ZipStore
 
@@ -107,7 +112,7 @@ class ArrayWriter:
         The first axis is time, unless `dimensions` names the axes otherwise. See
         `recipe` for `portable`.
         """
-        dtype = np.dtype(dtype)
+        dtype = np.dtype(dtype).newbyteorder("=")
         if dtype.kind not in "fciub" or not shape or 0 in shape:
             raise ValueError(f"{name}: cannot store {dtype} of shape {shape}")
         self.array = group.create_array(
@@ -126,7 +131,8 @@ class ArrayWriter:
     def append(self, block: np.ndarray) -> None:
         """Add steps in order; whole shards are written as they fill up."""
         block = np.asarray(block)
-        if block.dtype != self.buffer.dtype or block.shape[1:] != self.buffer.shape[1:]:
+        kind = block.dtype.newbyteorder("=")
+        if kind != self.buffer.dtype or block.shape[1:] != self.buffer.shape[1:]:
             raise ValueError(
                 f"{self.array.path}: got {block.dtype} {block.shape[1:]}, "
                 f"expected {self.buffer.dtype} {self.buffer.shape[1:]}"
@@ -178,7 +184,8 @@ class SeriesWriter:
     """Append blocks of a time series, and write `NAME_ok` if any reading is missing.
 
     Gaps hold NaN, or 0 in integers. A reading that is not finite raises: only the
-    source can say that a NaN is a gap.
+    source can say that a NaN is a gap. The mask has the shape of the first `ok` with a
+    gap, which may leave out the last axes: a sensor that failed failed on all of them.
     """
 
     def __init__(
@@ -193,20 +200,22 @@ class SeriesWriter:
         """Create the array; the mask follows only once a gap appears."""
         self.values = ArrayWriter(group, name, shape, dtype, attributes, dimensions)
         self.mask, self.steps = None, 0
-        self.new_mask = lambda: ArrayWriter(group, f"{name}_ok", shape, bool, None, dimensions)
+        names = dimensions or dimension_names(name, len(shape))
+        self.new_mask = lambda ndim: ArrayWriter(group, f"{name}_ok", shape[:ndim], bool, None, names[:ndim])
 
     def append(self, block: np.ndarray, ok: np.ndarray | None = None) -> None:
         """Add steps in order; `ok` tells which values are readings, `None` that all are."""
-        bad = ~np.isfinite(block) if ok is None else ok & ~np.isfinite(block)
+        wide = None if ok is None else ok.reshape(ok.shape + (1,) * (block.ndim - ok.ndim))
+        bad = ~np.isfinite(block) if ok is None else wide & ~np.isfinite(block)
         if bad.any():
             raise ValueError(
                 f"{self.values.array.path}: {int(bad.sum())} readings are not finite, first "
                 f"at step {self.steps + int(np.argwhere(bad)[0, 0])}: diverged run, or gaps?"
             )
         if ok is not None and not ok.all():
-            block = np.where(ok, block, block.dtype.type(np.nan if block.dtype.kind in "fc" else 0))
+            block = np.where(wide, block, block.dtype.type(np.nan if block.dtype.kind in "fc" else 0))
             if self.mask is None:
-                self.mask = self.new_mask()
+                self.mask = self.new_mask(ok.ndim)
                 self.fill_mask(self.steps)
         self.values.append(block)
         self.steps += len(block)
@@ -217,7 +226,7 @@ class SeriesWriter:
 
     def fill_mask(self, steps: int) -> None:
         """Mark whole steps as read, a bounded number at a time."""
-        width = self.values.buffer.shape[1:]
+        width = self.mask.buffer.shape[1:]
         size = max(1, BLOCK // max(1, math.prod(width)))
         for lo in range(0, steps, size):
             self.mask.append(np.ones((min(size, steps - lo), *width), bool))
@@ -258,7 +267,7 @@ def write_series(
         if not whole:
             at = rows[a:b] - lo
             block = np.zeros((hi - lo, *shape[1:]), dtype)
-            ok = np.zeros(block.shape, bool)
+            ok = np.zeros((hi - lo, *(shape[1:] if found is None else found.shape[1:])), bool)
             block[at], ok[at] = values, True if found is None else found
         writer.append(block, ok)
     writer.close()
@@ -269,6 +278,7 @@ def plain(attributes: Mapping) -> dict[str, object]:
     found = {}
     for key, value in attributes.items():
         value = value.tolist() if isinstance(value, np.generic | np.ndarray) else value
+        value = value.decode(errors="replace") if isinstance(value, bytes) else value
         try:
             json.dumps(value, allow_nan=False)
         except TypeError, ValueError:
@@ -278,7 +288,9 @@ def plain(attributes: Mapping) -> dict[str, object]:
 
 
 def write_bytes(group: zarr.Group, name: str, data: bytes) -> zarr.Array:
-    """Keep bytes as they are, as a sealed array."""
+    """Keep bytes as they are, as a sealed array. There must be some: Zarr stores no empty array."""
+    if not data:
+        raise ValueError(f"{name} is empty: there is nothing to keep")
     return write_array(
         group,
         name,
@@ -311,8 +323,8 @@ def new_replica(
     """Create a replica that readers accept only once the block ends without an error.
 
     The time step belongs to the replica, so nothing is inferred from, or written to,
-    the rest of the store. If step 0 is not at time 0, pass its time as `t0`, in the
-    same unit. A replica left by a killed run blocks its name until it is replaced on
+    the rest of the store. The attribute `arrays` lists what the block wrote, for `verify`.
+    If step 0 is not at time 0, pass its time as `t0`, in the same unit. A replica left by a killed run blocks its name until it is replaced on
     purpose, because another process might still be writing it.
     """
     if not (np.isfinite(dt) and dt > 0 and dt_unit):
@@ -324,6 +336,13 @@ def new_replica(
         if not replace_unfinished:
             raise FileExistsError(f"{name} is unfinished: pass replace_unfinished")
         del root[name]
+    elif not sync((place := root.store_path / name).is_empty()):
+        if not replace_unfinished:
+            raise FileExistsError(
+                f"{name} has files but is no replica, as after a killed deletion or a lost zarr.json: "
+                "look at it, then pass replace_unfinished to clear it"
+            )
+        sync(place.delete_dir())
     clock = {"dt": float(dt), "dt_unit": dt_unit, "complete": False}
     group = root.create_group(name, attributes=attributes | clock)
     try:
@@ -334,7 +353,8 @@ def new_replica(
     except BaseException:
         del root[name]
         raise
-    group.update_attributes({"complete": True})
+    held = [a.path.removeprefix(f"{group.path}/") for a in arrays(group)]
+    group.update_attributes({"arrays": held, "complete": True})
 
 
 def check_dimensions(replica: zarr.Group) -> None:
@@ -365,6 +385,8 @@ def steps_of(replica: zarr.Group, times: np.ndarray, unit: str, resolution: floa
     that are off the steps, repeated or out of order raise.
     """
     own = replica.attrs["dt_unit"]
+    if unknown := {unit, own} - set(PICOSECONDS):
+        raise ValueError(f"{replica.path}: {unknown} is not a unit of time, use one of {[*PICOSECONDS]}")
     dt, t0 = replica.attrs["dt"], replica.attrs.get("t0", 0.0)
     scale = PICOSECONDS[unit] / PICOSECONDS[own]
     times = np.asarray(times, np.float64) * scale
@@ -470,22 +492,62 @@ def shard_cuts(array: zarr.Array) -> list[int]:
 
 
 def seal(node: zarr.Group | zarr.Array) -> None:
-    """Record the digest of arrays written by other means; check those that have one."""
+    """Record the digest of arrays written by other means; check those that have one.
+
+    Zarr leaves out chunks that hold nothing but the fill value, unless told otherwise, and
+    then they look the same as lost ones. Arrays with such chunks are refused.
+    """
     for array in arrays(node):
         if "sha256" in array.attrs:
             for _ in read_blocks(array, shard_cuts(array)):
                 pass
             continue
         digest = Digest(array.dtype, array.shape)
+        doubt = f"{array.path}: a chunk is absent or holds the fill value only, so it may be lost: use write_array"
         for lo, hi in pairwise(shard_cuts(array)):
-            digest.update(np.asarray(strict(array)[lo:hi]))
+            try:
+                block = np.asarray(strict(array)[lo:hi])
+            except ChunkNotFoundError as error:
+                raise ValueError(doubt) from error
+            if array.shards is not None and any(holds_only(c, array.fill_value) for c in inner_chunks(block, array)):
+                raise ValueError(doubt)
+            digest.update(block)
         array.update_attributes({"sha256": digest.hexdigest()})
 
 
+def inner_chunks(block: np.ndarray, array: zarr.Array) -> Iterator[np.ndarray]:
+    """Yield the parts of a block that share a chunk within a shard."""
+    grid = [range(0, size, chunk) for size, chunk in zip(block.shape, array.chunks, strict=True)]
+    for corner in product(*grid):
+        yield block[tuple(slice(lo, lo + chunk) for lo, chunk in zip(corner, array.chunks, strict=True))]
+
+
+def holds_only(x: np.ndarray, value: object) -> bool:
+    """Tell whether every element equals a value, NaN included."""
+    return bool(np.isnan(x).all() if x.dtype.kind in "fc" and np.isnan(value) else (x == value).all())
+
+
 def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
-    """Reread every array and return the damaged ones, each with its error."""
+    """Reread every array and return the damaged ones, each with its error.
+
+    Unfinished replicas are reported too, and arrays that a replica held when it was
+    finished and has no more. A replica that is gone as a whole leaves nothing to report:
+    compare their number.
+    """
     bad = {}
-    for array in arrays(node):
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always", ZarrUserWarning)
+        found = arrays(node)
+        groups = [m for _, m in node.members(max_depth=None)] if isinstance(node, zarr.Group) else []
+    lost = {str(w.message) for w in seen if "not recognized as a component" in str(w.message)}
+    bad |= {f"(unknown {k})": text for k, text in enumerate(sorted(lost), 1)}
+    for group in [node, *groups]:
+        if isinstance(group, zarr.Group) and "complete" in group.attrs:
+            if not group.attrs["complete"]:
+                bad[group.path] = "unfinished"
+            held = group.attrs.get("arrays", [])
+            bad |= {f"{group.path}/{path}": "missing" for path in held if path not in group}
+    for array in found:
         try:
             for _ in read_blocks(array, shard_cuts(array)):
                 pass
@@ -502,9 +564,7 @@ def archive(raw: str | Path, target: str | Path) -> Path:
     are. The file is read back and compared with the seals before it gets its name.
     """
     raw, target = Path(raw), Path(target)
-    root = zarr.open_group(raw, mode="r")
-    if unfinished := [name for name, g in root.groups() if not g.attrs.get("complete")]:
-        raise ValueError(f"unfinished replicas: {unfinished}")
+    zarr.open_group(raw, mode="r")  # raises if there is none
     if target.suffix != ".zip":
         raise ValueError(f"{target} must end in .zip")
     if target.exists():

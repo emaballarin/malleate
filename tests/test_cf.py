@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import pytest
 import xarray as xr
@@ -208,3 +209,101 @@ def test_view_keeps_the_clock(tmp_path: Path) -> None:
     assert group.attrs.asdict() == {"every": 2, "offset": 3}
     view = xr.decode_cf(raw_to_xarray(replica, "signals"))
     np.testing.assert_array_equal(view.time.values, xr.decode_cf(data).time.values)
+
+
+@pytest.mark.parametrize("key", ["missing_value", "_FillValue"])
+def test_a_marker_is_compared_as_the_file_holds_it(tmp_path: Path, key: str) -> None:
+    """-99.9 in FP64 marks the FP32 readings that were written from it."""
+    x = np.array([1.5, -99.9, 2.5], "f4")
+    replica = load(series(x, **{key: np.float64(-99.9)}), tmp_path / "raw")
+    np.testing.assert_array_equal(replica["signals/x_ok"][:], [True, False, True])
+
+
+def test_what_nobody_wrote_is_not_data(tmp_path: Path) -> None:
+    """netCDF fills rows without a value by a number of its own, which files rarely declare."""
+    with netCDF4.Dataset(tmp_path / "x.nc", "w") as f:
+        f.createDimension("time", None)
+        for name in ("time", "x"):
+            f.createVariable(name, "f4", ("time",))
+        f["time"].units = "hours since 2020-01-01"
+        f["time"][:] = np.arange(4)
+        f["x"][:2] = [1, 2]
+    data = xr.open_dataset(tmp_path / "x.nc", decode_cf=False)
+    with pytest.raises(ValueError, match="where nobody wrote"):
+        load(data, tmp_path / "raw")
+    data["x"].attrs["_FillValue"] = np.float32(9.969209968386869e36)
+    np.testing.assert_array_equal(load(data, tmp_path / "raw")["signals/x_ok"][:], [True, True, False, False])
+
+
+def test_a_packed_time_axis_is_unpacked(tmp_path: Path) -> None:
+    """Steps of 10 s, counted in tens."""
+    attrs = {"units": "s", "scale_factor": 10.0}
+    with new_replica(tmp_path / "raw", "r", dt=10, dt_unit="s") as replica:
+        xarray_to_raw(series(np.arange(4.0), np.arange(4), attrs), replica)
+    assert replica["signals"].attrs["every"] == 1
+    with pytest.raises(ValueError, match="not a step"), new_replica(tmp_path / "raw", "q", dt=4, dt_unit="s") as bad:
+        xarray_to_raw(series(np.arange(4.0), np.arange(4), attrs), bad)
+
+
+def test_masks_are_matched_by_the_names_of_their_axes(tmp_path: Path) -> None:
+    """A mask over heights hides heights, also where there are as many stations; one over sensors keeps its shape."""
+    x, high = np.arange(36.0).reshape(4, 3, 3), np.array([True, True, False])
+    data = xr.Dataset(
+        {
+            "x": (("time", "station", "height"), x),
+            "x_ok": (("time", "height"), np.tile(high, (4, 1))),
+            "y": (("time", "station", "height"), x),
+            "y_ok": (("time", "station"), np.tile(high, (4, 1))),
+        },
+        coords={"time": ("time", np.arange(4), HOURS)},
+    )
+    group = load(data, tmp_path / "raw")["signals"]
+    np.testing.assert_array_equal(np.isfinite(group["x"][:]), np.broadcast_to(high, (4, 3, 3)))
+    assert group["x_ok"].shape == (4, 3, 3) and group["y_ok"].shape == (4, 3)
+    np.testing.assert_array_equal(np.isfinite(group["y"][:]), np.broadcast_to(high[:, None], (4, 3, 3)))
+
+
+@pytest.mark.parametrize("decoded", [False, True])
+@pytest.mark.parametrize(
+    ("x", "attrs", "fine"),
+    [
+        (np.array([100, 20000], "i2"), {"scale_factor": 0.1, "valid_range": np.array([0, 10000], "i4")}, False),
+        (np.array([100, 9999], "i2"), {"scale_factor": 0.1, "valid_range": np.array([0, 10000], "i4")}, True),
+        (np.array([100, 9999], "i2"), {"scale_factor": 0.1, "valid_range": np.array([0.0, 100.0])}, False),
+        (np.array([100, 999], "i2"), {"scale_factor": 0.1, "valid_range": np.array([0.0, 100.0])}, True),
+        (np.array([100, 999], "i2"), {"scale_factor": -0.1, "valid_min": np.int16(200)}, False),
+        (np.array([5, -1], "i1"), {"_Unsigned": "true", "valid_min": np.int16(200)}, False),
+        (np.array([-50, -1], "i1"), {"_Unsigned": "true", "valid_min": np.int8(-56)}, True),
+        (np.array([1.0, 2.0]), {"valid_range": "0 5"}, False),
+    ],
+)
+def test_valid_limits_in_either_unit(tmp_path: Path, x, attrs: dict, fine: bool, decoded: bool) -> None:
+    """Limits of packed data are packed, unless they are of the unpacked type."""
+    data = series(x, **attrs)
+    if decoded:
+        data = xr.decode_cf(data, decode_times=False)
+    if not fine:
+        with pytest.raises(ValueError, match="beyond valid|is text"):
+            load(data, tmp_path / "raw")
+        return
+    replica = load(data, tmp_path / "raw")
+    again = xr.decode_cf(raw_to_xarray(replica, "signals"), decode_times=False)
+    assert seals(load(again, tmp_path / "again")) == seals(replica)
+
+
+def test_single_values_are_decoded_too(tmp_path: Path) -> None:
+    """A packed height of 2 m is not 20, and a missing one is not -999."""
+    data = series(np.arange(3.0))
+    data["h"] = ((), np.int16(20), {"scale_factor": 0.1, "units": "m"})
+    data["depth"] = ((), np.float32(-999), {"_FillValue": np.float32(-999)})
+    notes = load(data, tmp_path / "raw")["signals"].attrs
+    assert notes["h"] == pytest.approx(2) and notes["h_units"] == "m" and notes["depth"] is None
+
+
+def test_dates_and_climatologies_are_no_signals(tmp_path: Path) -> None:
+    """Dates that change in time, and the bounds of a climatology, are left out and listed."""
+    data = series(np.arange(3.0), attrs=HOURS | {"climatology": "span"})
+    data["seen"] = ("time", np.arange(3.0), {"units": "days since 2020-01-01"})
+    data["span"] = (("time", "edge"), np.arange(6.0).reshape(3, 2))
+    group = load(data, tmp_path / "raw")["signals"]
+    assert [*group.array_keys()] == ["x"] and sorted(group.attrs["skipped"]) == ["seen", "span"]
