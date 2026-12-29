@@ -204,8 +204,10 @@ def test_derived_values_equal_a_direct_computation(tmp_path: Path, monkeypatch, 
     ],
     ids=["centre", "sum", "difference", "reverse"],
 )
-def test_functions_that_mix_steps_are_refused(tmp_path: Path, mixes) -> None:
-    """Their result would change with the size of the blocks."""
+@pytest.mark.parametrize("block", [1, 1 << 25])
+def test_functions_that_mix_steps_are_refused(tmp_path: Path, monkeypatch, mixes, block: int) -> None:
+    """Their result would change with the size of the blocks, also if a step fills one."""
+    monkeypatch.setattr("malleate.edit.BLOCK", block)
     replica = make(tmp_path / "raw", 2, gaps=0)
     with pytest.raises(ValueError, match="depend on their neighbours"):
         derive(replica, "fast/y", mixes, ["fast/pos"])
@@ -263,3 +265,16 @@ def test_a_diverging_function_is_not_a_gap(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=f"1 readings are not finite, first at step {complete[0]}"):
         derive(replica, "fast/y", lambda x: 1 / (x - np.float32(pole)), ["fast/pos"])
     assert "fast/y" not in replica
+
+
+def test_functions_may_change_their_input(tmp_path: Path) -> None:
+    """A function that works in place gives what it says, in every block."""
+    replica = make(tmp_path / "raw", 7, gaps=0)
+
+    def double(x: np.ndarray) -> np.ndarray:
+        """Double the array it was given."""
+        x *= 2
+        return x
+
+    derive(replica, "fast/double", double, ["fast/pos"])
+    np.testing.assert_array_equal(replica["fast/double"][:], 2 * replica["fast/pos"][:])

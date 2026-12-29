@@ -210,11 +210,13 @@ def derive(
     try:
         writer = None
         for blocks, whole in read_together(replica, inputs, steps):
+            half = len(whole) // 2  # before the function sees the block, which it may change
+            alone = np.asarray(function(*(b[half:].copy() for b in blocks))) if writer is None else None
             y = np.asarray(function(*blocks))
             if y.shape[:1] != whole.shape:
                 raise ValueError(f"{name}: the function returned shape {y.shape} for {len(whole)} steps")
             if writer is None:
-                check_steps_alone(name, function, blocks, y)
+                check_steps_alone(name, alone, y[half:])
                 same = y.shape[1:] == blocks[0].shape[1:]
                 names = dimensions or (replica[inputs[0]].metadata.dimension_names if same else None)
                 writer = SeriesWriter(group, leaf, (steps, *y.shape[1:]), y.dtype, attributes | origin, names)
@@ -269,7 +271,8 @@ def read_together(
     """
     sources = [[replica[v], *([replica[f"{v}_ok"]] if f"{v}_ok" in replica else [])] for v in variables]
     row = max(math.prod(a.shape[1:]) * a.dtype.itemsize for a, *_ in sources)
-    cuts = [*range(0, steps, max(1, BLOCK // row)), steps]
+    size = max(2, BLOCK // row)  # one step alone could not tell a function that mixes steps
+    cuts = [*range(0, steps, size), steps]
     readers = [[read_blocks(a, cuts) for a in source] for source in sources]
     for lo, parts in zip(cuts, zip(*(zip(*r, strict=True) for r in readers), strict=True)):
         blocks, whole = [], np.ones(len(parts[0][0]), bool)
@@ -283,12 +286,11 @@ def read_together(
         yield blocks, whole
 
 
-def check_steps_alone(name: str, function: Callable[..., np.ndarray], blocks: list[np.ndarray], y: np.ndarray) -> None:
-    """Refuse a function whose steps depend on their neighbours: its result would depend on the blocks."""
-    half = len(y) // 2
-    if not half:
-        return
-    alone, y = np.asarray(function(*(b[half:] for b in blocks))), y[half:]
+def check_steps_alone(name: str, alone: np.ndarray, y: np.ndarray) -> None:
+    """Refuse a function whose steps depend on their neighbours: its result would depend on the blocks.
+
+    `alone` is the result for the second half of a block, and `y` that half of the result.
+    """
     if alone.shape != y.shape or y.dtype.kind not in "fc":
         same = np.array_equal(alone, y)
     else:

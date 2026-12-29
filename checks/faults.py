@@ -483,12 +483,18 @@ FAULTS = [
         "derive: comparison with a gap passes for a reading",
     ),
     ("edit.py", "np.isfinite(y) | wide\n", "np.isfinite(y)\n", "derive: diverged result taken for a gap"),
-    ("edit.py", "                check_steps_alone(name, function, blocks, y)\n", "", "derive: steps mixed"),
+    ("edit.py", "                check_steps_alone(name, alone, y[half:])\n", "", "derive: steps mixed"),
     (
         "edit.py",
-        "np.asarray(function(*(b[half:] for b in blocks))), y[half:]",
-        "np.asarray(function(*(b[:half] for b in blocks))), y[:half]",
+        "half = len(whole) // 2",
+        "half = 0",
         "derive: running sum passes",
+    ),
+    (
+        "edit.py",
+        "function(*(b[half:].copy() for b in blocks))",
+        "function(*(b[half:] for b in blocks))",
+        "derive: function works in place",
     ),
     ("edit.py", "                del group[leftover]\n", "                pass\n", "derive: failed result left behind"),
     (
