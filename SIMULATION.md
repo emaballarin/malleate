@@ -126,7 +126,7 @@ The definition is PLUMED's own reader, [`IFile.cpp`](https://github.com/plumed/p
 - **Many columns, one array:** `variables={"descriptors": ["d1", "d2"]}` gives shape `(time, 2)`, with the names in `fields`. Periodic and other columns cannot share one.
 - **Restarts.** A restarted run repeats the header, and the rows since its checkpoint: one duplicated row even after a clean stop. The later rows are kept. A repeat without a new header is refused.
 - **A line cut short** is dropped with a warning. A killed run leaves half a number at the end of the file, which would read as a whole one, and PLUMED appends the header of the run that goes on to that same line.
-- **`NAN` in capitals** is a gap, as `raw_to_colvar` writes it. PLUMED's own `nan` is a diverged result: it is kept without a mask, and stops a pack.
+- **`NAN` in capitals** is a gap, as `raw_to_colvar` writes it, value by value. PLUMED's own `nan` and `inf` are kept as they are, without a mask, and stop a pack.
 - **Refused:** missing or irregular times, rows with too few or too many columns, a header that changes. Files of the same grammar without a regular clock, such as OPES kernels, therefore do not pass.
 - **Averaging:** other columns get no `reduce`. Declare it where a mean makes sense.
 
@@ -135,17 +135,18 @@ The definition is PLUMED's own reader, [`IFile.cpp`](https://github.com/plumed/p
 `trajectory_to_raw` reads `.xtc` and `.trr` with [MDAnalysis](https://docs.mdanalysis.org/), and atoms and bonds from the `.tpr`. It writes `particles/positions` and `particles/box` in nm. `velocities` (nm/ps) and `forces` (kJ/(mol nm)) follow if every frame has them; a file in which only some do is refused.
 
 - **Laboratory frame.** Nothing is centred or rotated.
-- **Whole and continuous.** In the first frame, each molecule is made whole, bond by bond, also if it is longer than the box. After that, each molecule takes the periodic image nearest to its place in the frame before, and its atoms the images that move with it, so a molecule that crosses the box moves on in one piece. Every bond is checked in every frame.
+- **Whole and continuous.** In every frame, each molecule is made whole, bond by bond, also if it is longer than the box. It then takes the periodic image nearest to its place in the frame before, by the mean of all its atoms, selected or not. So a molecule that crosses the box moves on in one piece, however much it turns or changes shape. Every bond is checked in every frame.
 - **Nearest in distance,** in boxes of any shape. Rounding box fractions finds the nearest image in a rectangular box only: in a rhombic dodecahedron it is wrong for 29% of random moves, and a step of 1.80 nm in a box of 5 nm was stored as 3.94 nm. The search was compared with brute force in 43 boxes (`checks/results/lattice.txt`).
 - **Virtual sites** without a bond, such as the fourth of a TIP4P water, belong to the first bonded atom of their residue.
-- **Other topologies than a `.tpr`** work if they list the bonds of every residue. A PDB file usually does not, and is refused if there is a box.
+- **Other topologies than a `.tpr`** work if they list all bonds, also those between residues. A PDB file usually does not. It is refused, if there is a box, when a selected residue of several atoms has no bond at all. **Bonds that are missing between residues go unnoticed,** and so do those of beads, one per residue: each piece is then followed by itself, and may end up in another image than its neighbour.
 - **Only whole box vectors are added.** Values that need none keep their bits. Wrapping the positions gives the file's own back if all its atoms lay in the box, which a file does not promise: in the reference run, 1.96% do not. MDAnalysis's `NoJump` finds the same images, but changes the last digits of 32.5% of the values in the reference run, against none here. That also compresses worse: 5.66 against 5.18 bytes per atom per frame.
-- **Limit:** a molecule that really moves by more than half the shortest box vector between two frames may not be followed. The attribute `furthest_move` records the largest move that was stored, in lengths of that vector, or of an atom against its molecule. Near 0.5 or above, distrust it: water in a solvated protein gets there when frames are 100 ps apart.
+- **Limit:** a molecule that really moves by more than half the shortest box vector between two frames may not be followed. The attribute `furthest_move` records the largest move that was stored, in lengths of that vector. Near 0.5 or above, distrust it: water in a solvated protein gets there when frames are 100 ps apart.
 - **Constant pressure:** an atom $k$ boxes away from the first one inherits $k$ times the fluctuation of the box length. This [distorts diffusion in long runs](https://doi.org/10.1021/acs.jctc.3c00308), and not internal coordinates. Raw keeps the reversible form; another scheme can be computed from it and the box.
 - **Chains** keep the arrangement of the first frame, which may put them in different images.
-- **A deformed box** may be described by other vectors from one frame to the next. Nothing moves for it.
+- **A deformed box** may be described by other vectors from one frame to the next, and nothing moves for it. A box that shrinks or grows, by whatever factor, keeps its vectors, and molecules move with it.
+- **The box** comes from MDAnalysis, which rebuilds it from lengths and angles: it is within 5e-7 nm of the file's. One that is not lower triangular would be stored rotated; GROMACS writes none.
 - **No box,** as for a molecule in vacuum: positions are taken as they are, and `box` is absent.
-- **Exact times.** These files store times in FP32, which is too coarse for a fine clock after a while. Pass `timestep`, the MD step, to compute them from the step numbers, checked against the file. Step 0 need not be at time 0, if its time is a whole number of steps.
+- **Exact times.** These files store times in FP32, which is too coarse for a fine clock after a while. Pass `timestep`, the MD step, to compute them from the step numbers, checked against the file. Step 0 need not be at time 0 (`tinit`): the time that the file gives it is used if it is a whole number of steps, which FP32 tells up to some 4 ns at 2 fs. Later, pass it as `t0` of the replica.
 - **Distances in `selection`** are in nm here, unlike elsewhere in MDAnalysis: `around 0.5 protein`.
 - **MDAnalysis writes** a hidden `.NAME_offsets.npz` beside each trajectory that it opens, if it may.
 
@@ -191,7 +192,7 @@ raw_to_colvar(replica, "OUT", ["colvar/d1", "colvar/phi"])
 
 - **Variables must share a clock.** Otherwise build a pack on a common one.
 - **Columns** are named after `fields`, or `positions.0.2` for atom 0, component 2.
-- **Numbers** are the shortest text that reads back to the same bits. True and false become 1 and 0. Times are in ps, whatever the replica's unit.
+- **Numbers** are the shortest text that reads back to the same bits. Integers beyond 2^53 are exact in the text too, but PLUMED and `read_colvar` read FP64. True and false become 1 and 0. Times are in ps, whatever the replica's unit.
 - **Gaps become `NAN`,** in capitals, also in integers: PLUMED cannot read the `nan` that it writes itself. A value that is not finite and not masked is refused.
 - **The cost is size:** text takes 2.6 times the space of FP32.
 
@@ -205,7 +206,7 @@ raw_to_xtc(replica, "out.xtc", timestep=step)  # writes out.gro and out.xtc
 
 - **The `.gro` file** holds the first frame and names the atoms, which an `.xtc` cannot. Viewers need the pair, above all when only a selection was imported. It is left out if the replica's topology does not describe these atoms.
 - **Any positions in nm** can be written: `positions="model/positions"` for a prediction. A `box` beside them is used; without one, the file has none.
-- **Rounding** is at most 0.0005 nm per component, and happens once. Importing the result and writing it again gives the same bytes.
+- **Rounding** is at most 0.0005 nm per component, plus that of FP32, which adds 0.00005 near 999 nm. It happens once. Importing the result and writing it again gives the same bytes.
 - **Molecules stay whole and continuous,** so they may leave the box. `gmx trjconv -pbc mol` puts them back for viewing.
 - **Frames carry their time** in ps, as FP32, and a step number: of the MD run if `timestep` is given, else of the replica.
 - **Refused:** gaps, values that are not finite, units other than nm, also of the box, and anything beyond 999 nm. A `.gro` has no room there, and from some 3000 nm on the library wrote garbage without an error.

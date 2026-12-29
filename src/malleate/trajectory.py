@@ -4,9 +4,9 @@ To raw, a trajectory becomes continuous in time, with whole molecules. Positions
 from the file by whole box vectors only, in the two steps below, and are otherwise
 bit-identical to it:
 
-- in the first frame, each molecule is made whole, bond by bond;
-- after that, each molecule takes the periodic image nearest to where it was in the
-  frame before, and its atoms the images that move with it.
+- in every frame, each molecule is made whole, bond by bond;
+- it then takes the periodic image nearest to where it was in the frame before, by the
+  mean of its atoms, also of those that are not selected.
 
 Every bond is checked in every frame. Molecules that really move by more than half the
 shortest box vector between two frames may not be followed: see `furthest_move`. A
@@ -29,6 +29,7 @@ from scipy.sparse.csgraph import breadth_first_order
 from scipy.sparse.csgraph import connected_components
 
 from .rawstore import ArrayWriter
+from .rawstore import mask_of
 from .rawstore import PICOSECONDS
 from .rawstore import place_on_clock
 from .rawstore import read_blocks
@@ -65,15 +66,17 @@ def trajectory_to_raw(
         raise ValueError(f"{trajectory}: no atom matches {selection!r}")
     write_topology(replica, atoms, selection)
     group = replica.create_group("particles")
-    times, resolution = clock_of(*write_frames(group, universe, atoms, topology), timestep)
+    t0 = replica.attrs.get("t0", 0.0) * PICOSECONDS.get(replica.attrs["dt_unit"], 1)
+    times, resolution = clock_of(*write_frames(group, universe, atoms, topology), timestep, t0)
     group.update_attributes(place_on_clock(replica, times, "ps", resolution))
 
 
-def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None) -> tuple[np.ndarray, float]:
+def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None, t0: float = 0.0) -> tuple[np.ndarray, float]:
     """Return times and their resolution, from the FP32 times or from step numbers.
 
     Files hold times that are off by up to a few units in the last FP32 place. Step 0 need
-    not be at time 0, if its time is a whole number of steps that the file resolves.
+    not be at time 0: its time is `t0`, the start of the replica, if that agrees with the
+    first frame, or else a whole number of steps, if the file resolves them.
     """
     coarse = 2 * float(np.spacing(np.float32(np.abs(times).max())))
     if timestep is None:
@@ -81,15 +84,17 @@ def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None) -> tu
     whole = steps[0] % 2**32 + np.cumsum([0, *(np.diff(steps) % 2**32)])  # 32-bit counts
     exact = whole * timestep
     known, start = 2 * float(np.spacing(np.float32(abs(times[0])))), times[0] - exact[0]
-    lap = 2**32 * timestep  # what the counter forgot, or else the time of step 0, a whole number of steps
-    start = next(
-        (s for s in (np.rint(start / lap) * lap, np.rint(start / timestep) * timestep) if abs(s - start) <= known), 0
-    )
-    if start % lap and known > timestep / 4:
-        start = 0  # too coarse to tell
+    lap = 2**32 * timestep  # what the counter forgot
+    told = [np.rint(start / lap) * lap, t0]
+    if known <= timestep / 4:
+        told.append(np.rint(start / timestep) * timestep)
+    start = next((s for s in told if abs(s - start) <= known), 0)
     exact = exact + start
     if (np.abs(exact - times) > coarse + 1e-6 * timestep).any():
-        raise ValueError(f"step numbers times {timestep} ps do not give the file's times")
+        raise ValueError(
+            f"step numbers times {timestep} ps do not give the file's times: the first differs by "
+            f"{times[0] - whole[0] * timestep:.7g} ps. If step 0 was at that time, pass it as `t0` of the replica"
+        )
     return exact, 1e-6 * timestep
 
 
@@ -111,7 +116,7 @@ def write_topology(replica: zarr.Group, atoms: mda.AtomGroup, selection: str) ->
     )
 
 
-def links(universe: mda.Universe, topology: str | Path) -> np.ndarray:
+def links(universe: mda.Universe, atoms: mda.AtomGroup, topology: str | Path) -> np.ndarray:
     """Return the bonds of all atoms, and one for each atom that lacks any but has a bonded neighbour.
 
     Virtual sites, such as the fourth of a TIP4P water, have no bond in a .tpr file. They
@@ -123,8 +128,8 @@ def links(universe: mda.Universe, topology: str | Path) -> np.ndarray:
     first[residue[bonded][::-1]] = bonded[::-1]
     alone = np.setdiff1d(np.arange(len(residue)), bonded)
     if Path(topology).suffix.lower() != ".tpr":
-        size = np.bincount(residue)
-        if len(bare := np.flatnonzero((first < 0) & (size > 1))):
+        chosen = np.unique(atoms.resindices)
+        if len(bare := chosen[(first[chosen] < 0) & (np.bincount(residue)[chosen] > 1)]):
             raise ValueError(
                 f"{topology} gives no bonds for {len(bare)} residues, such as "
                 f"{universe.residues[bare[0]].resname} {universe.residues[bare[0]].resid}, so molecules cannot be made "
@@ -148,15 +153,24 @@ def molecules(pairs: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
     return molecule, towards
 
 
-def whole_images(fractions: np.ndarray, towards: np.ndarray) -> np.ndarray:
+def doublings(towards: np.ndarray) -> list[np.ndarray]:
+    """Return, for each atom, the atom 1, 2, 4 and so on links further towards the first of its molecule."""
+    ways = []
+    while (towards != towards[towards]).any():
+        ways.append(towards)
+        towards = towards[towards]
+    return ways
+
+
+def whole_images(fractions: np.ndarray, towards: np.ndarray, ways: list[np.ndarray]) -> np.ndarray:
     """Return the box vectors to subtract from each atom, in units of them, to make molecules whole.
 
     Bonds are short, so each atom belongs next to the one that links it to the first. The
-    steps add up along the way there, in as many rounds as the longest way has doublings.
+    steps add up along the way there, by `doublings`.
     """
     images = np.rint(fractions - fractions[towards])
-    while (towards != towards[towards]).any():
-        images, towards = images + images[towards], towards[towards]
+    for way in ways:
+        images = images + images[way]
     return images
 
 
@@ -177,24 +191,25 @@ def nearest_images(moves: np.ndarray, box: np.ndarray) -> tuple[np.ndarray, floa
     return images, float(rest.max() / shortest)
 
 
-def follow(
-    fractions: np.ndarray, before: np.ndarray, molecule: np.ndarray, first: np.ndarray, box: np.ndarray
-) -> tuple[np.ndarray, float]:
-    """Return the images that keep molecules whole and near to where they were, and the furthest move.
+def follow(whole: np.ndarray, before: np.ndarray, molecule: np.ndarray, box: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return the images that bring whole molecules nearest to where they were, and the furthest move.
 
-    Positions are in units of the box vectors. `molecule` numbers the molecule of each atom
-    from 0, and `first` is an atom of each. The furthest move is that of a molecule, in the
-    shortest box vector, or that of an atom against the first of its molecule.
+    Positions are in units of the box vectors, and `molecule` numbers the molecule of each
+    atom from 0. Molecules move as one, however much they turn or change shape.
     """
-    moves = fractions - before
-    lead = moves[first] - np.rint(moves[first])
-    apart = moves - lead[molecule]
-    images = np.rint(apart)
-    within = float(np.abs(apart - images).max())
-    mean = np.stack([np.bincount(molecule, m) for m in (moves - images).T], 1)
-    mean /= np.bincount(molecule)[:, None]
-    shifts, furthest = nearest_images(mean, box)
-    return images + shifts[molecule], max(furthest, within)
+    mean = np.stack([np.bincount(molecule, m) for m in (whole - before).T], 1)
+    shifts, furthest = nearest_images(mean / np.bincount(molecule)[:, None], box)
+    return shifts[molecule], furthest
+
+
+def same_lattice(former: np.ndarray, box: np.ndarray) -> np.ndarray:
+    """Return the former box vectors in units of the new ones, if both describe one lattice.
+
+    A box that is deformed may be told by other vectors from one frame to the next. One that
+    only changed its size is told by the same.
+    """
+    change = np.rint(former @ np.linalg.inv(box))
+    return change if abs(round(np.linalg.det(change))) == 1 else np.eye(3)
 
 
 def write_frames(
@@ -219,8 +234,11 @@ def write_frames(
     times, steps = np.empty(count), np.empty(count, "i8")
     i, j = inner_bonds(atoms).T
     if boxes is not None:
-        molecule, towards = molecules(links(universe, topology), len(universe.atoms))
-        _, first, own = np.unique(molecule[atoms.indices], return_index=True, return_inverse=True)
+        molecule, towards = molecules(links(universe, atoms, topology), len(universe.atoms))
+        # all atoms of the molecules that hold a selected one, which has its place among them
+        members = np.flatnonzero(np.isin(molecule, molecule[atoms.indices]))
+        towards, own = np.searchsorted(members, towards[members]), np.searchsorted(members, atoms.indices)
+        molecule, ways = np.unique(molecule[members], return_inverse=True)[1], doublings(towards)
     before, former, furthest = None, None, 0.0
     for n, frame in enumerate(universe.trajectory):
         has = [k for k in UNITS if getattr(frame, f"has_{k}")]
@@ -232,13 +250,13 @@ def write_frames(
             boxes[n] = box = frame.triclinic_dimensions
             box = box.astype("f8")
             inverse = np.linalg.inv(box)
-            fractions = x @ inverse
-            if n == 0:
-                images = whole_images(universe.atoms.positions @ inverse, towards)[atoms.indices]
-            else:  # a box may be described by other vectors than before, when it was deformed
-                images, move = follow(fractions, before @ np.rint(former @ inverse), own, first, box)
-                furthest = max(furthest, move)
+            fractions = universe.atoms.positions[members] @ inverse
+            images = whole_images(fractions, towards, ways)
+            if n:
+                shifts, move = follow(fractions - images, before @ same_lattice(former, box), molecule, box)
+                images, furthest = images + shifts, max(furthest, move)
             before, former = fractions - images, box
+            images = images[own]
             moved = images.any(1)
             x[moved] = x[moved] - images[moved] @ box
             longest = np.linalg.norm(x[i] - x[j], axis=1).max(initial=0)
@@ -274,7 +292,7 @@ def raw_to_xtc(
         raise ValueError(f"{target} must end in .xtc")
     if x.shape[2:] != (3,) or x.attrs.get("units") != "nm":
         raise ValueError(f"{x.path}: expected (time, atom, 3) in nm")
-    if f"{positions}_ok" in replica:
+    if mask_of(replica, positions) is not None:
         raise ValueError(f"{x.path} has gaps, which an .xtc cannot mark")
     group = replica[positions.rpartition("/")[0]]
     times, steps = frame_labels(replica, group, x.shape[0], timestep)

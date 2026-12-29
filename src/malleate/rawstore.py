@@ -10,7 +10,6 @@ import json
 import math
 import os
 import tempfile
-import warnings
 import zipfile
 from collections.abc import Callable
 from collections.abc import Generator
@@ -31,7 +30,6 @@ from zarr.codecs import ZstdCodec
 from zarr.codecs.numcodecs import PCodec
 from zarr.core.sync import sync
 from zarr.errors import ChunkNotFoundError
-from zarr.errors import ZarrUserWarning
 from zarr.storage import StoreLike
 from zarr.storage import ZipStore
 
@@ -527,26 +525,46 @@ def holds_only(x: np.ndarray, value: object) -> bool:
     return bool(np.isnan(x).all() if x.dtype.kind in "fc" and np.isnan(value) else (x == value).all())
 
 
+async def folders_in(group: zarr.Group, known: set[str]) -> list[str]:
+    """List the folders with files directly under a group, except known ones."""
+    found = []
+    async for name in group.store.list_dir(group.path):
+        path = f"{group.path}/{name}".lstrip("/")
+        if name not in known and [key async for key in group.store.list_prefix(path) if key.startswith(f"{path}/")]:
+            found.append(path)
+    return found
+
+
+def mask_of(replica: zarr.Group, name: str, kind: str = "ok") -> zarr.Array | None:
+    """Return the mask `NAME_KIND` of a variable, or None if there is none; raise if it is lost."""
+    path = f"{name}_{kind}"
+    if path in replica:
+        return replica[path]
+    if path in replica.attrs.get("arrays", []):
+        raise ValueError(f"{replica.name}/{path} is lost: it marked the gaps of {name}")
+    return None
+
+
 def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
     """Reread every array and return the damaged ones, each with its error.
 
-    Unfinished replicas are reported too, and arrays that a replica held when it was
-    finished and has no more. A replica that is gone as a whole leaves nothing to report:
-    compare their number.
+    Unfinished replicas are reported too, folders without metadata, and arrays that a
+    replica held when it was finished and has no more. A replica that is gone as a whole
+    leaves nothing to report: compare their number.
     """
-    bad = {}
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always", ZarrUserWarning)
-        found = arrays(node)
-        groups = [m for _, m in node.members(max_depth=None)] if isinstance(node, zarr.Group) else []
-    lost = {str(w.message) for w in seen if "not recognized as a component" in str(w.message)}
-    bad |= {f"(unknown {k})": text for k, text in enumerate(sorted(lost), 1)}
-    for group in [node, *groups]:
+    bad, members = {}, []
+    if isinstance(node, zarr.Group):
+        members = [m for _, m in node.members(max_depth=None)]
+        known = {m.basename for m in members if m.path.rpartition("/")[0] == node.path}
+        bad |= dict.fromkeys(sync(folders_in(node, known)), "files without a zarr.json")
+    found = sorted((m for m in [node, *members] if isinstance(m, zarr.Array)), key=lambda a: a.path)
+    paths = {a.path for a in found}
+    for group in [node, *members]:
         if isinstance(group, zarr.Group) and "complete" in group.attrs:
             if not group.attrs["complete"]:
                 bad[group.path] = "unfinished"
-            held = group.attrs.get("arrays", [])
-            bad |= {f"{group.path}/{path}": "missing" for path in held if path not in group}
+            held = (f"{group.path}/{path}".lstrip("/") for path in group.attrs.get("arrays", []))
+            bad |= {path: "missing" for path in held if path not in paths}
     for array in found:
         try:
             for _ in read_blocks(array, shard_cuts(array)):

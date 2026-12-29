@@ -25,6 +25,7 @@ from .rawstore import arrays
 from .rawstore import ArrayWriter
 from .rawstore import BLOCK
 from .rawstore import check_dimensions
+from .rawstore import mask_of
 from .rawstore import new_replica
 from .rawstore import read_blocks
 from .rawstore import seal_of
@@ -87,6 +88,8 @@ def cut(
     """
     if not replica.attrs.get("complete"):
         raise ValueError(f"{replica.path} is unfinished")
+    if lost := [path for path in replica.attrs.get("arrays", []) if path not in replica]:
+        raise ValueError(f"{replica.path} has lost {lost}")
     check_dimensions(replica)
     # each array with its clock, or None if it does not change in time
     clocks = [(a, clock_of(parent_of(replica, a)) if is_series(a) else None) for a in arrays(replica)]
@@ -307,7 +310,7 @@ def read_together(
 
     The seals are compared once the last block was used.
     """
-    sources = [[replica[v], *([replica[f"{v}_ok"]] if f"{v}_ok" in replica else [])] for v in variables]
+    sources = [[a for a in (replica[v], mask_of(replica, v)) if a is not None] for v in variables]
     row = max(math.prod(a.shape[1:]) * a.dtype.itemsize for a, *_ in sources)
     size = max(4, BLOCK // row)  # fewer steps could not tell a function that mixes them
     cuts = [*range(0, steps, size), steps]

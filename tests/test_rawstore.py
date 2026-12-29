@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 import zarr
+from zarr.core.sync import sync
+from zarr.storage import FsspecStore
 
 from malleate.__main__ import main
 from malleate.rawstore import archive
@@ -371,3 +373,30 @@ def test_an_archive_follows_links(tmp_path: Path) -> None:
     shutil.move(tmp_path / "raw/b", tmp_path / "elsewhere")
     (tmp_path / "raw/b").symlink_to(tmp_path / "elsewhere")
     assert sorted(open_raw(archive(tmp_path / "raw", tmp_path / "raw.zip")).group_keys()) == ["a", "b"]
+
+
+def test_files_that_are_no_part_of_a_store_do_no_harm(tmp_path: Path) -> None:
+    """A note, or what a file manager leaves, is no damage; a lost entry is named with its replica."""
+    for name in "ab":
+        with new_replica(tmp_path / "raw", name, dt=1, dt_unit="s") as replica:
+            write_array(replica.create_group("g"), "x", np.ones(3))
+    for name in (".DS_Store", "README.md", "a/notes.txt"):
+        (tmp_path / "raw" / name).write_text("hello")
+    assert verify(open_raw(tmp_path / "raw")) == {}
+    archive(tmp_path / "raw", tmp_path / "raw.zip")
+    (tmp_path / "raw/a/g/zarr.json").unlink()
+    (tmp_path / "raw/b/zarr.json").unlink()
+    assert verify(open_raw(tmp_path / "raw")) == {"a/g/x": "missing", "b": "files without a zarr.json"}
+
+
+def test_a_store_behind_fsspec_is_judged_alike(tmp_path: Path) -> None:
+    """Buckets come through fsspec, which lists files as if they were folders of their own."""
+    store = FsspecStore.from_url(f"memory://{tmp_path.name}", read_only=False)
+    for name in ("run", "run10", "run1"):
+        with new_replica(store, name, dt=1, dt_unit="s") as replica:
+            write_array(replica.create_group("g"), "x", np.ones(3))
+    assert verify(open_raw(store)) == {} and len([*open_raw(store).group_keys()]) == 3
+    sync(store.delete("run/zarr.json"))
+    assert verify(open_raw(store)) == {"run": "files without a zarr.json"}
+    with pytest.raises(FileExistsError, match="has files but is no replica"):
+        new_replica(store, "run", dt=1, dt_unit="s").__enter__()

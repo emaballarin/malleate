@@ -59,5 +59,6 @@ def measure(
         f"storage {read / len(index) / 2**20:7.2f} MiB/batch, "
         f"payload {payload / len(index) / 2**20:.2f} MiB/batch"
     )
-    if cold and read < payload:
+    held = sum(replica_path(pack, replica).stat().st_size for replica in replicas)
+    if cold and read < min(payload, held):  # a small pack is read once, and delivered many times
         print("  INVALID: less was read than delivered, so the eviction failed")

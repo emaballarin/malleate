@@ -276,6 +276,12 @@ def test_masks_are_matched_by_the_names_of_their_axes(tmp_path: Path) -> None:
         (np.array([-50, -1], "i1"), {"_Unsigned": "true", "valid_min": np.int8(-56)}, True),
         (np.array([5, -1], "i1"), {"_Unsigned": "true", "valid_min": np.int8(-56)}, False),
         (np.array([1.0, 2.0]), {"valid_range": "0 5"}, False),
+        (np.array([1.5, 99.9], "f4"), {"valid_max": np.float64(99.9)}, True),
+        (np.array([1.5, 99.90002], "f4"), {"valid_max": np.float64(99.9)}, False),
+        (np.array([1, 3], "i2"), {"scale_factor": 0.1, "valid_max": np.array([0.3])}, True),
+        (np.array([250, 7], "u1"), {"_Unsigned": "false", "valid_range": np.array([-6, 100], "i1")}, True),
+        (np.array([250, 7], "u1"), {"_Unsigned": "false", "valid_min": np.uint8(251)}, False),
+        (np.array([1, 7]), {"valid_max": np.array([7])}, True),
     ],
 )
 def test_valid_limits_in_either_unit(tmp_path: Path, x, attrs: dict, fine: bool, decoded: bool) -> None:
@@ -308,3 +314,31 @@ def test_dates_and_climatologies_are_no_signals(tmp_path: Path) -> None:
     data["span"] = (("time", "edge"), np.arange(6.0).reshape(3, 2))
     group = load(data, tmp_path / "raw")["signals"]
     assert [*group.array_keys()] == ["x"] and sorted(group.attrs["skipped"]) == ["seen", "span"]
+
+
+@pytest.mark.parametrize(
+    "x",
+    [np.array([1, -999, 9.969209968386869e36], "f4"), np.array([1, 2**32 - 1], "u4"), np.array([1, 2**64 - 2], "u8")],
+)
+def test_netcdfs_own_fill_value_is_found_beside_another_marker(tmp_path: Path, x: np.ndarray) -> None:
+    """A file may declare -999, and still hold rows that nobody wrote."""
+    with pytest.raises(ValueError, match="where nobody wrote"):
+        load(series(x, missing_value=x.dtype.type(99)), tmp_path / "raw")
+
+
+@pytest.mark.parametrize(
+    ("x", "attrs"),
+    [
+        (np.array([20, 0, 30], "i2"), {"valid_min": np.int16(10)}),
+        (np.array([1.0, 500.0, 2.0]), {"valid_max": 100.0}),
+        (np.array([1.0, 9.969209968386869e36, 2.0], "f4"), {}),
+    ],
+)
+@pytest.mark.parametrize("dims", [("time",), ("time", "one")])
+def test_what_a_mask_hides_need_not_be_valid(tmp_path: Path, x: np.ndarray, attrs: dict, dims: tuple) -> None:
+    """A gap is stored as 0, beyond a limit perhaps, and comes back as a gap."""
+    data = series(x.reshape(3, *[1] * (len(dims) - 1)), dims=dims, **attrs)
+    data["x_ok"] = ("time", np.array([True, False, True]))
+    replica = load(data, tmp_path / "raw")
+    assert replica["signals/x_ok"][:].tolist() == [True, False, True]
+    assert seals(load(raw_to_xarray(replica, "signals"), tmp_path / "again")) == seals(replica)

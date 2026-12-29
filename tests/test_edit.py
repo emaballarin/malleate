@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import zarr
 
+from malleate.colvar import raw_to_colvar
 from malleate.configs import draw_splits
 from malleate.edit import cut
 from malleate.edit import derive
@@ -380,3 +381,16 @@ def test_new_groups_get_the_clock_and_the_list(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="returned shape"):
         derive(now, "more/deep/y", lambda x: x[1:], ["slow/aux"])
     assert contents(now) == before and "more" not in now
+
+
+def test_a_lost_mask_stops_all_that_read_it(tmp_path: Path) -> None:
+    """Gaps in integers are stored as 0, which passes for a reading once the mask is gone."""
+    replica = make(tmp_path / "raw", 10)
+    del replica["fast/pos_ok"]
+    with pytest.raises(ValueError, match="has lost .'fast/pos_ok'"):
+        cut(replica, tmp_path / "new", {"a": (0, None)})
+    with pytest.raises(ValueError, match="fast/pos_ok is lost"):
+        derive(replica, "fast/y", lambda x: x, ["fast/pos"])
+    with pytest.raises(ValueError, match="fast/pos_ok is lost"):
+        raw_to_colvar(replica, tmp_path / "C", ["fast/pos"])
+    assert not (tmp_path / "C").exists() and not list((tmp_path / "new").glob("*/zarr.json"))

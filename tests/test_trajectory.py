@@ -389,11 +389,11 @@ def write_run(folder: Path, x: np.ndarray, boxes: np.ndarray, size: int) -> tupl
     return folder / "run.pdb", folder / "run.xtc"
 
 
-def import_run(folder: Path, x: np.ndarray, boxes: np.ndarray, size: int) -> zarr.Group:
+def import_run(folder: Path, x: np.ndarray, boxes: np.ndarray, size: int, selection: str = "all") -> zarr.Group:
     """Write such a run, and import it."""
     files = write_run(folder, x, boxes, size)
     with new_replica(folder / "raw", "a", dt=1, dt_unit="ps") as replica:
-        trajectory_to_raw(*files, replica, selection="all")
+        trajectory_to_raw(*files, replica, selection=selection)
     return replica["particles"]
 
 
@@ -487,6 +487,10 @@ def test_step_0_need_not_be_at_time_0() -> None:
     np.testing.assert_allclose(got, laps, rtol=1e-14)
     with pytest.raises(ValueError, match="do not give the file's times"):
         clock_of(late + 0.001, steps, 0.002)
+    later = (50_000 + steps * 0.002).astype("f4").astype("f8")  # FP32 resolves two steps here
+    np.testing.assert_allclose(clock_of(later, steps, 0.002, 50_000)[0], 50_000 + steps * 0.002, rtol=1e-14)
+    with pytest.raises(ValueError, match="the first differs by 50000 ps. If step 0 was at that time, pass it as `t0`"):
+        clock_of(later, steps, 0.002)
 
 
 def test_exports_check_all_that_they_write(tmp_path: Path) -> None:
@@ -504,3 +508,40 @@ def test_exports_check_all_that_they_write(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="differ from what was sealed"):
         raw_to_xtc(named, tmp_path / "c.xtc", positions="m/x")
     assert {p.name for p in tmp_path.iterdir()} == {"a", "b", "b.xtc"}
+
+
+@pytest.mark.parametrize("selection", ["all", "index 0 11 12 30"])
+def test_molecules_may_turn(tmp_path: Path, selection: str) -> None:
+    """A rod of 3.3 nm that turns end over end about its centre stays in place, also if only its ends are selected."""
+    rng, box = np.random.default_rng(3), 6 * SKEWED["dodecahedron"]
+    ways = rng.normal(size=(15, 20, 1, 3))
+    ways /= np.linalg.norm(ways, axis=3, keepdims=True)
+    x = (rng.random((20, 1, 3)) @ box + 0.3 * (np.arange(12) - 5.5)[:, None] * ways).reshape(15, 240, 3)
+    group = import_run(tmp_path, x, np.repeat(box[None], 15, 0), 12, selection)
+    x = x if selection == "all" else x[:, [0, 11, 12, 30]]
+    images = (x - group["positions"][:])[0] @ np.linalg.inv(box)
+    np.testing.assert_allclose(group["positions"][:] + np.rint(images) @ box, x, atol=0.002)
+    assert group.attrs["furthest_move"] < 0.001
+
+
+@pytest.mark.parametrize("ratio", [0.6, 2.1])
+def test_a_box_may_change_its_size_at_once(tmp_path: Path, ratio: float) -> None:
+    """Molecules go with a box that shrinks to 0.6 or grows to 2.1 of its size from one frame to the next."""
+    rng, box = np.random.default_rng(4), 12 * SKEWED["dodecahedron"]
+    boxes, inner = np.array([box, ratio * box, ratio * box]), rng.normal(size=(50, 3, 3)) * 0.05
+    centres = 0.1 + 0.8 * rng.random((50, 1, 3))  # clear of the walls, so that no molecule starts split
+    x = np.stack([(centres @ b + inner).reshape(-1, 3) for b in boxes])
+    got = import_run(tmp_path, x, boxes, 3)["positions"][:]
+    np.testing.assert_allclose(got, x, atol=0.002)
+
+
+def test_bonds_are_needed_for_what_is_selected(tmp_path: Path) -> None:
+    """Water without bonds does not stand in the way of a peptide that has all of its own."""
+    box = np.repeat(4 * np.eye(3)[None], 3, 0)
+    topology, trajectory = write_run(tmp_path, np.random.default_rng(0).random((3, 12, 3)), box, 4)
+    lines = topology.read_text().splitlines(keepends=True)
+    bonds = [k for k, line in enumerate(lines) if line.startswith("CONECT")]
+    topology.write_text("".join(line for k, line in enumerate(lines) if k not in bonds[4:]))
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ps") as replica:
+        trajectory_to_raw(topology, trajectory, replica, selection="resid 1")
+    assert replica["particles/positions"].shape == (3, 4, 3)

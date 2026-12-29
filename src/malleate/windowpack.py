@@ -29,6 +29,7 @@ import numpy as np
 import zarr
 from zarr.storage import StoreLike
 
+from .rawstore import mask_of
 from .rawstore import new_replica
 from .rawstore import open_raw
 from .rawstore import read_blocks
@@ -133,12 +134,10 @@ def plan_variable(replica: zarr.Group, name: str, spec: dict) -> dict:
         )
     if average > 1 and average % e:
         raise ValueError(f"{array.path}: cannot average {average} of every {e} steps")
-    names = [f"{name}_{m}" for m in dict.fromkeys(("ok", spec["mask"]))]
-    if names[-1] not in replica and spec["mask"] != "ok":
-        raise KeyError(f"mask {replica.name}/{names[-1]} does not exist")
-    if names[0] in replica.attrs.get("arrays", []) and names[0] not in replica:
-        raise ValueError(f"{replica.name}/{names[0]} is lost: it marked the gaps of {name}")
-    masks = [replica[m] for m in names if m in replica]
+    masks = [mask_of(replica, name, kind) for kind in dict.fromkeys(("ok", spec["mask"]))]
+    if masks[-1] is None and spec["mask"] != "ok":
+        raise KeyError(f"mask {replica.name}/{name}_{spec['mask']} does not exist")
+    masks = [m for m in masks if m is not None]
     if wrong := [m.path for m in masks if m.shape != array.shape[: m.ndim]]:
         raise ValueError(f"{wrong} do not match {array.path} of shape {array.shape}")
     window = max(1, average // e)

@@ -249,6 +249,8 @@ def test_a_diverged_result_is_not_a_gap(tmp_path: Path) -> None:
     """PLUMED writes `nan` in small letters: it stays, unmasked, and stops a pack."""
     group = load(tmp_path, HEAD + " 0.0 1 1\n 0.5 nan 1\n 1.0 2 1\n")
     assert np.isnan(group["a"][1]) and "a_ok" not in group
+    group = load(tmp_path, HEAD + " 0.0 1 1\n 0.5 inf 1\n 1.0 2 1\n")  # as from a division by zero
+    assert np.isinf(group["a"][1]) and "a_ok" not in group
 
 
 def test_a_killed_run_that_went_on(tmp_path: Path) -> None:
@@ -257,3 +259,13 @@ def test_a_killed_run_that_went_on(tmp_path: Path) -> None:
     with pytest.warns(UserWarning, match="cut short"):
         group = load(tmp_path, cut)
     np.testing.assert_array_equal(group["a"][:], [0, 1, 2, 3, *(np.arange(4, 10) + 0.5)])
+
+
+def test_gaps_are_told_value_by_value(tmp_path: Path) -> None:
+    """A diverged value elsewhere does not turn gaps into readings, nor a gap a diverged value."""
+    text = HEAD + " 0.0 1 1\n 0.5 NAN 1\n" + HEAD + " 1.0 3 nan\n 1.5 4 1\n"
+    group = load(tmp_path, text)
+    assert group["a_ok"][:].tolist() == [True, False, True, True]
+    assert "phi_ok" not in group and np.isnan(group["phi"][2])
+    with pytest.raises(ValueError, match="1 readings are not finite, first at step 2"):
+        load(tmp_path, text + " 2.0 5 NAN\n")

@@ -156,7 +156,7 @@ packs/
   files/REPLICA-KEY.json              SHA-256 and size of that file
 ```
 
-`KEY` hashes what decides the file, whose tensors are in alphabetical order: the seals of the variables and masks it uses, their clock and averaging rules, the settings, and `PACK_FORMAT`. So:
+`KEY` hashes what decides the file, whose tensors are in an order of their own, whatever order was asked for: the seals of the variables and masks it uses, their clock and averaging rules, the settings, and `PACK_FORMAT`. So:
 
 - **Adding a replica** packs that replica only. **Adding an unused mask or variable** packs nothing.
 - **A copy of the raw store**, local or on S3, gives the same pack.
@@ -370,7 +370,7 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 | Bit flip in a pack | A plausible value | `malleate verify packs/HASH`; not checked while training |
 | Raw edited after sealing | A pack that no longer matches | Next build that reads it, or `malleate verify raw.zarr` |
 | Mask lost from raw | Gaps in integers read as 0 | The replica lists its arrays |
-| Pack built by older code | Old values reused | `PACK_FORMAT` in the key, and a test that fails if the bytes change |
+| Pack built by older code | Old values reused | `PACK_FORMAT` in the key, and a test that fails if the bytes of two sample packs change. It misses what only changes the last digits of a mean |
 | Averaged data with a prediction loss | A biased operator | None in the code: section 4 |
 | Averaged wrapped coordinate | 2.598 instead of 0.098, box length 10 | `reduce="circular"` with its `range` |
 | MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory` follows it; `furthest_move` shows how safely |
@@ -380,7 +380,7 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 | Killed simulation | Half a number that reads as a whole one | The last line is dropped, with a warning |
 | Two outputs of a run off by one row | Plausible pairs of the wrong moments | Both are placed on the replica's clock by their own times |
 | Rows that a recorder left out | A step of the wrong length | They become gaps, placed by their time stamps |
-| Gap marker of a weather file, such as 99 | A plausible value | CF rules in `cf`. An undeclared marker is not caught, except netCDF's own |
+| Gap marker of a weather file, such as 99 | A plausible value | CF rules in `cf`. An undeclared marker is not caught, except netCDF's own in 4 and 8 bytes |
 | Part of an HDF5 array never written | Zeros | Refused by `hdf5` if whole chunks are absent. Rows that a killed run left in space set aside cannot be told from zeros: a warning, if every array ends so |
 | FP32 before differencing | 1.6% error on steps of 1e-4 around 50 | Difference in FP64, then cast |
 

@@ -186,8 +186,8 @@ FAULTS = [
     ),
     (
         "colvar.py",
-        "            earlier = values[values[:, 0] < piece.values[0, 0]]\n",
-        "            earlier = values\n",
+        "            earlier = values[:, 0] < piece.values[0, 0]\n",
+        "            earlier = np.ones(len(values), bool)\n",
         "COLVAR: restart keeps both rows",
     ),
     (
@@ -281,7 +281,12 @@ FAULTS = [
         '    times = index * replica.attrs["dt"] * unit\n',
         "XTC: start time lost",
     ),
-    ("trajectory.py", '    if f"{positions}_ok" in replica:\n', "    if False:\n", "XTC: gaps written as positions"),
+    (
+        "trajectory.py",
+        "    if mask_of(replica, positions) is not None:\n",
+        "    if False:\n",
+        "XTC: gaps written as positions",
+    ),
     (
         "trajectory.py",
         "                if not all((np.abs(b) < FAR).all() for b in (block, *rest)):\n",
@@ -309,8 +314,8 @@ FAULTS = [
     ),
     (
         "trajectory.py",
-        "            if n == 0:\n                images = whole_images(universe.atoms.positions @ inverse, towards)[atoms.indices]\n",
-        "            if n == 0:\n                images = np.zeros_like(fractions)\n",
+        "            images = whole_images(fractions, towards, ways)\n",
+        "            images = np.zeros_like(fractions)\n",
         "trajectory: molecules stay split",
     ),
     (
@@ -561,7 +566,12 @@ FAULTS = [
         '    group.update_attributes({"complete": True})\n',
         "lost: arrays not listed",
     ),
-    ("rawstore.py", "for path in held if path not in group}", "for path in ()}", "lost: missing array verifies"),
+    (
+        "rawstore.py",
+        "for path in held if path not in paths}",
+        "for path in held if False}",
+        "lost: missing array verifies",
+    ),
     (
         "rawstore.py",
         '                bad[group.path] = "unfinished"\n',
@@ -570,8 +580,8 @@ FAULTS = [
     ),
     (
         "rawstore.py",
-        '    lost = {str(w.message) for w in seen if "not recognized as a component" in str(w.message)}\n',
-        "    lost = set()\n",
+        '        bad |= dict.fromkeys(sync(folders_in(node, known)), "files without a zarr.json")\n',
+        "        pass\n",
         "lost: folder without metadata",
     ),
     ("rawstore.py", "        sync(place.delete_dir())\n", "", "leftovers of a killed deletion stay"),
@@ -594,12 +604,7 @@ FAULTS = [
         "    if unknown := set():\n",
         "clock: unknown unit",
     ),
-    (
-        "windowpack.py",
-        '    if names[0] in replica.attrs.get("arrays", []) and names[0] not in replica:\n',
-        "    if False:\n",
-        "lost: mask of integers",
-    ),
+    ("rawstore.py", '    if path in replica.attrs.get("arrays", []):\n', "    if False:\n", "lost: mask of integers"),
     (
         "windowpack.py",
         "    if both := small.keys() & big.keys():\n",
@@ -668,17 +673,11 @@ FAULTS = [
         "    if len(far := np.flatnonzero(rest > np.inf)):\n",
         "trajectory: nearest by rounding",
     ),
-    ("trajectory.py", "before @ np.rint(former @ inverse)", "before", "trajectory: deformed box"),
+    ("trajectory.py", "before @ same_lattice(former, box)", "before", "trajectory: deformed box"),
     (
         "trajectory.py",
-        "    return images + shifts[molecule], max(furthest, within)\n",
-        "    return images, max(furthest, within)\n",
-        "trajectory: molecule follows its first atom",
-    ),
-    (
-        "trajectory.py",
-        "    images = np.rint(apart)\n",
-        "    images = np.rint(moves)\n",
+        "    shifts, furthest = nearest_images(mean / np.bincount(molecule)[:, None], box)\n    return shifts[molecule], furthest\n",
+        "    shifts, furthest = nearest_images(whole - before, box)\n    return shifts, furthest\n",
         "trajectory: atoms choose for themselves",
     ),
     (
@@ -689,16 +688,11 @@ FAULTS = [
     ),
     (
         "trajectory.py",
-        "        if len(bare := np.flatnonzero((first < 0) & (size > 1))):\n",
+        "        if len(bare := chosen[(first[chosen] < 0) & (np.bincount(residue)[chosen] > 1)]):\n",
         "        if len(bare := []):\n",
         "trajectory: bonds missing",
     ),
-    (
-        "trajectory.py",
-        "        images, towards = images + images[towards], towards[towards]\n",
-        "        images, towards = images, towards[towards]\n",
-        "trajectory: long molecules",
-    ),
+    ("trajectory.py", "        images = images + images[way]\n", "        pass\n", "trajectory: long molecules"),
     ("trajectory.py", "    exact = exact + start\n", "", "trajectory: start time ignored"),
     ("trajectory.py", '    if sources[-1].attrs.get("units") != "nm":\n', "    if False:\n", "XTC: unit of the box"),
     (
@@ -714,11 +708,16 @@ FAULTS = [
         "                x = x",
         "COLVAR: true and false as words",
     ),
-    ("colvar.py", "        if table.gaps:\n", "        if False:\n", "COLVAR: gaps come back unmasked"),
     (
         "colvar.py",
-        ' and not re.search(rb"(?m)^[^#\\n]*(?:nan|NaN)", data)',
-        "",
+        "        if gaps is not None and gaps.any():\n",
+        "        if False:\n",
+        "COLVAR: gaps come back unmasked",
+    ),
+    (
+        "colvar.py",
+        '        gaps = np.isnan(values) & ~np.isnan(np.loadtxt(io.BytesIO(data.replace(b"NAN", b"0")), ndmin=2))\n',
+        "        gaps = np.isnan(values)\n",
         "COLVAR: diverged result taken for a gap",
     ),
     (
@@ -751,7 +750,7 @@ FAULTS = [
         "                    pass\n",
         "CF: marker in FP64",
     ),
-    ("cf.py", "    if unwritten is not None and not declared and", "    if False and", "CF: rows nobody wrote"),
+    ("cf.py", "    if unwritten is not None and (seen", "    if False and (seen", "CF: rows nobody wrote"),
     ("cf.py", "    if any(k in axis.attrs for k in PACKING):\n", "    if False:\n", "CF: packed times"),
     (
         "cf.py",
@@ -760,12 +759,7 @@ FAULTS = [
         "CF: mask matched by place",
     ),
     ("cf.py", "        packed = np.rint((values - shift) / scale)\n", "        pass\n", "CF: limits of decoded data"),
-    (
-        "cf.py",
-        "limit = np.asarray(int(limit) + 2**bits * (unsigned and limit < 0))",
-        "limit = np.asarray(int(limit))",
-        "CF: unsigned limits",
-    ),
+    ("cf.py", '((sign == "u" and limit < 0) -', "(False -", "CF: unsigned limits"),
     (
         "cf.py",
         "            constants[name] = value if ok else None\n",
@@ -779,12 +773,7 @@ FAULTS = [
         "timed = arrays",
         "HDF5: times of another length",
     ),
-    (
-        "hdf5.py",
-        "    marker = np.asarray(missing).astype(x.dtype)\n",
-        "    marker = np.asarray(missing)\n",
-        "HDF5: marker in FP64",
-    ),
+    ("hdf5.py", "np.asarray(missing).astype(x.dtype)[()]", "np.asarray(missing)[()]", "HDF5: marker in FP64"),
     ("hdf5.py", "(x.is_virtual or x.external or not whole)", "(x.is_virtual or not whole)", "HDF5: external file"),
     ("hdf5.py", "    if missing is None and all(", "    if False and all(", "HDF5: killed run unsuspected"),
     (
@@ -911,6 +900,60 @@ FAULTS = [
         "store: consolidated metadata believed",
     ),
     ("rawstore.py", 'raw.rglob("*", recurse_symlinks=True)', 'raw.rglob("*")', "archive: links not followed"),
+    (
+        "trajectory.py",
+        "    return change if abs(round(np.linalg.det(change))) == 1 else np.eye(3)\n",
+        "    return change\n",
+        "trajectory: box that shrinks",
+    ),
+    (
+        "trajectory.py",
+        "np.flatnonzero(np.isin(molecule, molecule[atoms.indices]))",
+        "np.union1d(atoms.indices, towards[atoms.indices])",
+        "trajectory: only selected atoms tell where a molecule is",
+    ),
+    (
+        "trajectory.py",
+        "        chosen = np.unique(atoms.resindices)\n",
+        "        chosen = np.arange(len(universe.residues))\n",
+        "trajectory: bonds of what is not selected",
+    ),
+    (
+        "trajectory.py",
+        "    told = [np.rint(start / lap) * lap, t0]\n",
+        "    told = [np.rint(start / lap) * lap]\n",
+        "trajectory: start of the replica not used",
+    ),
+    ("rawstore.py", 'if key.startswith(f"{path}/")]', "if key]", "verify: files behind fsspec taken for folders"),
+    (
+        "edit.py",
+        '    if lost := [path for path in replica.attrs.get("arrays", []) if path not in replica]:\n',
+        "    if lost := []:\n",
+        "cut: lost array",
+    ),
+    (
+        "colvar.py",
+        "np.concatenate([gaps[earlier], piece.gaps])",
+        "np.concatenate([gaps[earlier] & False, piece.gaps])",
+        "COLVAR: gaps before a restart forgotten",
+    ),
+    ("cf.py", 'UNWRITTEN |= {"u4": 2**32 - 1, "u8": 2**64 - 2}\n', "", "CF: unsigned rows nobody wrote"),
+    ("cf.py", '- (sign == "i" and limit >= 2 ** (bits - 1)))', "- False)", "CF: signed limits"),
+    ("cf.py", "    seen = ok if shown is None else ok & shown\n", "    seen = ok\n", "CF: hidden values judged"),
+    ("cf.py", '        elif values.dtype.kind == "f":\n', "        elif False:\n", "CF: limits to the last digit"),
+    (
+        "hdf5.py",
+        "    return marker if held else None\n",
+        "    return marker\n",
+        "HDF5: marker that the dtype cannot hold",
+    ),
+    ("hdf5.py", 'x.dtype.kind not in "iuf"', "False", "HDF5: marker of booleans"),
+    (
+        "hdf5.py",
+        "    if missing is not None and all(m is None for m in markers.values()):\n",
+        "    if False:\n",
+        "HDF5: marker that no array holds",
+    ),
 ]
 
 

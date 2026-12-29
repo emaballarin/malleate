@@ -182,3 +182,21 @@ def test_notes_in_bytes_are_text(tmp_path: Path) -> None:
         with new_replica(tmp_path / "raw", "a", **CLOCK) as replica:
             hdf5_to_raw(f, replica, {"x": "x"})
     assert replica["signals/x"].attrs["units"] == "N m"
+
+
+@pytest.mark.parametrize("missing", [np.nan, -999])
+def test_a_marker_counts_where_the_dtype_can_hold_it(tmp_path: Path, missing: float) -> None:
+    """NaN in a force says nothing about contacts and counts beside it."""
+    truth = {
+        "force": np.array([0.5, missing, 0.25], "f4"),
+        "contact": [True, False, True],
+        "n": np.arange(3, dtype="u1"),
+    }
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        for name, x in truth.items():
+            f[name] = x
+        with new_replica(tmp_path / "raw", "a", **CLOCK) as replica:
+            hdf5_to_raw(f, replica, {k: k for k in truth}, missing=missing)
+    group = replica["signals"]
+    assert sorted(group.array_keys()) == ["contact", "force", "force_ok", "n"]
+    assert group["force_ok"][:].tolist() == truth["contact"] == group["contact"][:].tolist()

@@ -23,6 +23,7 @@ import numpy as np
 import polars as pl
 import zarr
 
+from .rawstore import mask_of
 from .rawstore import PICOSECONDS
 from .rawstore import place_on_clock
 from .rawstore import read_blocks
@@ -39,14 +40,14 @@ BLOCK = 32 << 20  # bytes of values written at once
 class Colvar:
     """A COLVAR file: column names, FP64 values by row, and the header's constants.
 
-    `gaps` tells that any NaN in it is written in capitals, as `raw_to_colvar` marks
-    missing readings. PLUMED writes its own results in small letters.
+    `gaps` tells where a NaN is written in capitals, as `raw_to_colvar` marks missing
+    readings, and is None if none is. PLUMED writes its own results in small letters.
     """
 
     fields: tuple[str, ...]
     values: np.ndarray
     constants: dict[str, str]
-    gaps: bool = False
+    gaps: np.ndarray | None = None
 
     def __getitem__(self, field: str) -> np.ndarray:
         """Return one column."""
@@ -88,7 +89,9 @@ def read_segment(data: bytes) -> Colvar:
     if values.size and values.shape[1] != len(fields):
         raise ValueError(f"rows have {values.shape[1]} columns, not {len(fields)}")
     values = values.reshape(-1, len(fields))
-    gaps = bool(np.isnan(values).any()) and not re.search(rb"(?m)^[^#\n]*(?:nan|NaN)", data)
+    gaps = np.zeros(values.shape, bool)
+    if np.isnan(values).any() and b"NAN" in data:  # read once more, with numbers in their place
+        gaps = np.isnan(values) & ~np.isnan(np.loadtxt(io.BytesIO(data.replace(b"NAN", b"0")), ndmin=2))
     return Colvar(fields, values, constants, gaps)
 
 
@@ -128,15 +131,15 @@ def read_colvar(source: str | Path) -> Colvar:
     if any(line.strip() and not line.strip().startswith(b"#") for line in before):
         raise ValueError(f"{source} does not start with `#! FIELDS`")
     pieces = [read_segment(data[a:b]) for a, b in pairwise([*starts, len(data)])]
-    first, values = pieces[0], pieces[0].values
+    first, values, gaps = pieces[0], pieces[0].values, pieces[0].gaps
     for piece in pieces[1:]:
         if (piece.fields, piece.constants) != (first.fields, first.constants):
             raise ValueError(f"{source}: the header changes after a restart")
         if len(piece.values):
-            earlier = values[values[:, 0] < piece.values[0, 0]]
-            values = np.concatenate([earlier, piece.values])
-    gaps = all(p.gaps or not np.isnan(p.values).any() for p in pieces)
-    return Colvar(first.fields, values, first.constants, gaps)
+            earlier = values[:, 0] < piece.values[0, 0]
+            values = np.concatenate([values[earlier], piece.values])
+            gaps = np.concatenate([gaps[earlier], piece.gaps])
+    return Colvar(first.fields, values, first.constants, gaps if gaps.any() else None)
 
 
 def colvar_to_raw(
@@ -175,8 +178,10 @@ def colvar_to_raw(
         x = np.stack([table[c] for c in fields], axis=1)
         x = x[:, 0] if isinstance(columns, str) else x
         notes |= dict((attributes or {}).get(name, {}))
-        if table.gaps:
-            write_series(out, name, lambda lo, hi, x=x: (x[lo:hi], ~np.isnan(x[lo:hi])), np.arange(len(x)), notes)
+        gaps = None if table.gaps is None else table.gaps[:, [table.fields.index(c) for c in fields]]
+        if gaps is not None and gaps.any():
+            ok = ~(gaps[:, 0] if isinstance(columns, str) else gaps)
+            write_series(out, name, lambda lo, hi, x=x, ok=ok: (x[lo:hi], ok[lo:hi]), np.arange(len(x)), notes)
         else:
             write_array(out, name, x, **notes)
     return out
@@ -217,8 +222,8 @@ def raw_to_colvar(replica: zarr.Group, target: str | Path, variables: Sequence[s
                 for end, value in (("min", lo), ("max", hi)):
                     text = {math.pi: "pi", -math.pi: "-pi"}.get(value, repr(value))
                     header.append(f"#! SET {end}_{c} {text}")
-        masks = [replica[f"{v}_ok"]] if f"{v}_ok" in replica else []
-        readers.append((array, masks))
+        mask = mask_of(replica, v)
+        readers.append((array, [] if mask is None else [mask]))
     header[0] = " ".join(["#! FIELDS", *names])
     if len(set(names)) < len(names) or any(re.search(r"[\s#]", n) for n in names):
         raise ValueError(f"column names must be distinct, without blanks or #: {names}")
