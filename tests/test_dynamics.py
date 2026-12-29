@@ -17,7 +17,8 @@ from openmm import unit
 
 from malleate.dynamics import openmm_to_raw
 
-STEP, BOX = 0.002, 2.4  # ps, nm
+STEP = 0.002  # ps
+BOX = np.array([[2.4, 0, 0], [0.4, 2.4, 0], [-0.3, 0.5, 2.4]])  # nm, a skewed cell
 MASSES = (15.0, 14.0, 14.0, 15.0)
 CHARGES = (0.1, -0.1, -0.2, 0.2)
 
@@ -27,7 +28,7 @@ def chains(*, periodic: bool = True, integrator=None) -> app.Simulation:
     topology, system = app.Topology(), mm.System()
     nonbonded, springs, angles = mm.NonbondedForce(), mm.HarmonicBondForce(), mm.HarmonicAngleForce()
     chain, x = topology.addChain(), []
-    corners = np.stack(np.meshgrid(*[np.arange(3) * BOX / 3] * 3), -1).reshape(-1, 3)
+    corners = np.stack(np.meshgrid(*[np.arange(3) / 3] * 3), -1).reshape(-1, 3) @ BOX
     bead = np.array([[0, 0, 0], [0.12, 0.09, 0], [0.27, 0.09, 0.02], [0.39, 0.0, 0.05]])
     for k, corner in enumerate(corners if periodic else corners[:1]):
         residue = topology.addResidue("BUT", chain)
@@ -45,8 +46,8 @@ def chains(*, periodic: bool = True, integrator=None) -> app.Simulation:
     nonbonded.setNonbondedMethod(nonbonded.CutoffPeriodic if periodic else nonbonded.NoCutoff)
     if periodic:
         nonbonded.setCutoffDistance(1.0)
-        system.setDefaultPeriodicBoxVectors(*(BOX * np.eye(3)))
-        topology.setPeriodicBoxVectors(BOX * np.eye(3) * unit.nanometer)
+        system.setDefaultPeriodicBoxVectors(*BOX)
+        topology.setPeriodicBoxVectors(BOX * unit.nanometer)
     for force in (nonbonded, springs, angles):
         system.addForce(force)
     integrator = integrator or mm.VerletIntegrator(STEP)
@@ -101,9 +102,9 @@ def test_a_trajectory_file_of_the_same_run_agrees(tmp_path: Path) -> None:
         trajectory_to_raw(tmp_path / "top.pdb", tmp_path / "run.xtc", theirs, selection="all")
     assert theirs["particles"].attrs["offset"] == 1  # OpenMM reports no frame at the start
     x, y = ours["particles/positions"][1:], theirs["particles/positions"][:]
-    images = np.rint((x - y)[0] / BOX)  # the first frame of each may sit in another image
-    np.testing.assert_allclose(y + images * BOX, x, atol=0.0012)
-    assert np.abs(x[-1] - x[0]).max() > BOX
+    images = np.rint((x - y)[0] @ np.linalg.inv(BOX))  # the first frame of each may sit in another image
+    np.testing.assert_allclose(y + images @ BOX, x, atol=0.0012)
+    assert np.abs(x[-1] - x[0]).max() > BOX[0, 0]
     np.testing.assert_allclose(ours["particles/box"][1:], theirs["particles/box"][:], atol=1e-6)
     np.testing.assert_array_equal(ours["topology/bonds"][:], theirs["topology/bonds"][:])
     structure, _ = raw_to_xtc(ours, tmp_path / "back.xtc", timestep=STEP)
@@ -154,3 +155,26 @@ def test_a_diverged_run_stops(tmp_path: Path) -> None:
         with new_replica(tmp_path / "raw", "a", dt=2, dt_unit="ps") as replica:
             openmm_to_raw(run, replica, frames=1000, every=10)
     assert run.currentStep < 9000 and "a" not in zarr.open_group(tmp_path / "raw")
+
+
+def test_a_change_of_step_size_is_noticed(tmp_path: Path) -> None:
+    """Frames at other times than announced end the run."""
+
+    class Meddler:
+        """Halve the step size on the way, as a schedule would."""
+
+        def describeNextReport(self, simulation: app.Simulation) -> dict:
+            """Ask to be called every 20 steps."""
+            return {"steps": 20 - simulation.currentStep % 20, "periodic": None, "include": []}
+
+        def report(self, simulation: app.Simulation, state: mm.State) -> None:
+            """Change the integrator."""
+            simulation.integrator.setStepSize(STEP / 2)
+
+    run = chains(periodic=False)
+    run.reporters.append(Meddler())
+    with (
+        pytest.raises(ValueError, match="frame 3 is at"),
+        new_replica(tmp_path / "raw", "a", dt=10 * STEP, dt_unit="ps") as replica,
+    ):
+        openmm_to_raw(run, replica, frames=9, every=10)

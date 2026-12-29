@@ -115,7 +115,10 @@ def test_damage_to_a_portable_copy_is_seen(tmp_path: Path) -> None:
     data = bytearray(file.read_bytes())
     data[len(data) // 2] ^= 8
     file.write_bytes(data)
-    assert list(verify(zarr.open_group(tmp_path / "copy", mode="r"))) == ["run/fast/pos"]
+    copy = zarr.open_group(tmp_path / "copy", mode="r")
+    assert list(verify(copy)) == ["run/fast/pos"]
+    with pytest.raises(ValueError, match="checksum"):  # any reader sees it, also without the seal
+        copy["run/fast/pos"][:]
 
 
 @pytest.mark.parametrize(
@@ -133,6 +136,9 @@ def test_impossible_cuts_leave_nothing(tmp_path: Path, pieces: dict, reason: str
     replica = make(tmp_path / "raw", 0, late=24)
     with pytest.raises((ValueError, FileExistsError), match=reason):
         cut(replica, tmp_path / "raw", pieces)
+    replica.update_attributes({"complete": False})
+    with pytest.raises(ValueError, match="unfinished"):
+        cut(replica, tmp_path / "raw", {"a": (0, None)})
     assert [*zarr.open_group(tmp_path / "raw").group_keys()] == ["run"]
 
 

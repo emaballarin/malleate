@@ -83,3 +83,13 @@ def test_a_run_shorter_than_announced_is_refused(tmp_path: Path) -> None:
         log.add(x=0.0)
         log.add(x=1.0)
     assert "a" not in zarr.open_group(tmp_path / "raw")
+
+
+def test_attributes_need_a_variable(tmp_path: Path) -> None:
+    """A misspelt name would lose its units without a word."""
+    with (
+        pytest.raises(ValueError, match="qpso"),
+        new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica,
+        Recorder(replica, "g", attributes={"qpso": {"units": "m"}}) as log,
+    ):
+        log.add(qpos=1.0)

@@ -445,6 +445,102 @@ FAULTS = [
         '    if version not in ("v2.0", "v2.1", "v3.0") or False:\n',
         "LeRobot: other storage",
     ),
+    (
+        "edit.py",
+        '        notes["offset"] = offset - start if offset >= start else offset % every\n',
+        '        notes["offset"] = offset\n',
+        "cut: offset not moved",
+    ),
+    (
+        "edit.py",
+        '        notes["t0"] = notes.get("t0", 0.0) + start * notes["dt"]\n',
+        "        pass\n",
+        "cut: times start over",
+    ),
+    ("edit.py", "-((offset - step) // every)", "(step - offset) // every", "cut: a row too early"),
+    (
+        "edit.py",
+        "block[max(a, lo) - a : min(b, hi) - a]",
+        "block[: min(b, hi) - max(a, lo)]",
+        "cut: rows from the start of the shard",
+    ),
+    ("edit.py", "        if start % common:\n", "        if False:\n", "cut: start between readings"),
+    ("edit.py", '    if not replica.attrs.get("complete"):\n', "    if False:\n", "cut: unfinished replica"),
+    ("edit.py", 'OF_THE_WHOLE = {"absent_rows"}', "OF_THE_WHOLE = set()", "cut: count of the whole kept"),
+    (
+        "edit.py",
+        "np.broadcast_to(wide, y.shape) if y.dtype.kind not in",
+        "np.isfinite(y) | wide if y.dtype.kind not in",
+        "derive: comparison with a gap passes for a reading",
+    ),
+    ("edit.py", "np.isfinite(y) | wide\n", "np.isfinite(y)\n", "derive: diverged result taken for a gap"),
+    ("edit.py", "                check_steps_alone(name, function, blocks, y)\n", "", "derive: steps mixed"),
+    (
+        "edit.py",
+        "np.asarray(function(*(b[half:] for b in blocks))), y[half:]",
+        "np.asarray(function(*(b[:half] for b in blocks))), y[:half]",
+        "derive: running sum passes",
+    ),
+    ("edit.py", "                del group[leftover]\n", "                pass\n", "derive: failed result left behind"),
+    (
+        "edit.py",
+        "    elif clock_of(group) != tuple(clock.values()):\n",
+        "    elif False:\n",
+        "derive: result on another clock",
+    ),
+    ("edit.py", "                check_dimensions(group)\n", "", "derive: axes disagree"),
+    ("edit.py", "    if not replace_unfinished:\n", "    if False:\n", "derive: unfinished array replaced silently"),
+    ("edit.py", "attributes | origin", "attributes", "derive: origin lost"),
+    ("record.py", "np.array(value)", "np.asarray(value)", "recorder: views kept"),
+    ("record.py", "        if kinds != self.kinds:\n", "        if False:\n", "recorder: dtype changes"),
+    (
+        "record.py",
+        "            if unknown := set(self.attributes) - set(kinds):\n",
+        "            if unknown := set():\n",
+        "recorder: attributes of nothing",
+    ),
+    (
+        "dynamics.py",
+        "        if n:\n            simulation.step(every)\n",
+        "        simulation.step(every)\n",
+        "OpenMM: first frame skipped",
+    ),
+    (
+        "dynamics.py",
+        "        if abs(now - times[n]) > 1e-6 * step + 1e-12 * abs(now):\n",
+        "        if False:\n",
+        "OpenMM: step size changes",
+    ),
+    ("dynamics.py", '["behind"] = step / 2', '["behind"] = step', "OpenMM: velocities at the wrong time"),
+    ("dynamics.py", "bonds[np.isin(bonds, chosen).all(1)]", "bonds", "OpenMM: bonds to atoms left out"),
+    ("dynamics.py", 'unit.nanometer), "f4")[None])', 'unit.nanometer), "f4").T[None])', "OpenMM: box transposed"),
+    (
+        "configs.py",
+        "families.setdefault(family(name), [])",
+        "families.setdefault(name, [])",
+        "splits: families divided",
+    ),
+    (
+        "configs.py",
+        "    for name in sorted(set(replicas)):\n",
+        "    for name in replicas:\n",
+        "splits: order of the names matters",
+    ),
+    (
+        "rawstore.py",
+        '    if unfinished := [name for name, g in root.groups() if not g.attrs.get("complete")]:\n',
+        "    if unfinished := []:\n",
+        "archive: unfinished replica",
+    ),
+    ("rawstore.py", "        if bad := verify(open_raw(draft)):\n", "        if bad := {}:\n", "archive: damage kept"),
+    (
+        "rawstore.py",
+        '            codecs = {"compressors": (shuffle, Crc32cCodec())}\n',
+        '            codecs = {"compressors": (shuffle,)}\n',
+        "portable: no checksum",
+    ),
+    ("rawstore.py", "                self.fill_mask(self.steps)\n", "", "series: mask starts late"),
+    ("__main__.py", "    return bool(damaged)\n", "    return 0\n", "command line: damage reported as success"),
 ]
 
 
@@ -458,17 +554,21 @@ def outcome(fault):
         shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
         (copy / SOURCE.relative_to(ROOT) / file).write_text(text.replace(old, new))
         env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
-        env["PATH"] = "/usr/bin:/bin"  # the tests must do without GROMACS and PLUMED
+        env["PATH"] = tmp  # the tests must do without GROMACS and PLUMED
+        own = f"tests/test_{file}"  # the likeliest to notice go first
+        tests = sorted((copy / "tests").glob("test_*.py"), key=lambda path: (not own.endswith(path.name), path))
         run = subprocess.run(
-            [sys.executable, "-m", "pytest", "-qx", "-p", "no:cacheprovider"],
+            [sys.executable, "-m", "pytest", "-x", "-p", "no:cacheprovider", *tests],
             cwd=copy,
             env=env | {"PYTHONDONTWRITEBYTECODE": "1"},
             capture_output=True,
             text=True,
         )
-    failed = [x for x in run.stdout.splitlines() if x.startswith(("FAILED", "ERROR"))]
+    failed = [x for x in run.stdout.splitlines() if x.startswith("FAILED")]
     if run.returncode == 0:
         return f"  MISSED  {label}"
+    if not failed:
+        return f"  BROKEN  {label}: no test failed, exit status {run.returncode}"
     return f"  caught  {label}: {failed[0].split('::')[1].split(' - ')[0]}"
 
 

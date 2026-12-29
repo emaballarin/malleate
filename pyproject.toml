@@ -23,6 +23,7 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
 dependencies = [
+    "msgspec>=0.22",
     "numpy>=2.5",
     "zarr>=3.4",
     "numcodecs[pcodec]>=0.17.1",
@@ -31,9 +32,10 @@ dependencies = [
 [project.optional-dependencies]
 train = ["grain>=0.2.18"]
 s3 = ["s3fs>=2026.9"]
-simulation = ["MDAnalysis>=2.11", "msgspec>=0.22", "polars>=2.2"]
-recordings = ["h5py>=3.16", "msgspec>=0.22", "netCDF4>=1.7.6", "polars>=2.2", "xarray>=2026.9"]
-all = ["malleate[train,s3,simulation,recordings]"]
+simulation = ["MDAnalysis>=2.11", "polars>=2.2"]
+openmm = ["openmm>=8.6"]
+recordings = ["h5py>=3.16", "netCDF4>=1.7.6", "polars>=2.2", "xarray>=2026.9"]
+all = ["malleate[train,s3,simulation,openmm,recordings]"]
 test = ["MDAnalysisTests>=2.11", "pytest>=9.2", "safetensors>=0.8"]
 test-s3 = ["boto3>=1.44", "moto[server]>=5.2"]
 

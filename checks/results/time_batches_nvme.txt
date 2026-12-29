@@ -1,0 +1,22 @@
+$ python -m malleate time packs/HASH --seed 1 --repeats 5
+six replicas x 102400 steps x 100 atoms x 3, FP32, 703 MiB; physical NVMe (SK hynix PC711 512 GB, Btrfs with compress=zstd:3), laptop in use, 29/12/2026 05:03
+evicted               11.04 ms/batch, storage   14.00 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      4.59 ms/batch, storage    3.38 MiB/batch, payload 0.88 MiB/batch
+cached                 0.50 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       1.14 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+evicted               10.55 ms/batch, storage   14.00 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      4.14 ms/batch, storage    3.36 MiB/batch, payload 0.88 MiB/batch
+cached                 0.47 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       1.11 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+evicted               10.32 ms/batch, storage   14.00 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      4.26 ms/batch, storage    3.37 MiB/batch, payload 0.88 MiB/batch
+cached                 0.47 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       1.10 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+evicted                9.84 ms/batch, storage   14.00 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      4.14 ms/batch, storage    3.38 MiB/batch, payload 0.88 MiB/batch
+cached                 0.50 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       1.15 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+evicted               10.11 ms/batch, storage   14.00 MiB/batch, payload 0.88 MiB/batch
+evicted, prefetch      4.34 ms/batch, storage    3.35 MiB/batch, payload 0.88 MiB/batch
+cached                 0.49 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
+cached, prefetch       1.15 ms/batch, storage    0.00 MiB/batch, payload 0.88 MiB/batch
