@@ -281,6 +281,7 @@ def test_masks_are_matched_by_the_names_of_their_axes(tmp_path: Path) -> None:
         (np.array([1, 3], "i2"), {"scale_factor": 0.1, "valid_max": np.array([0.3])}, True),
         (np.array([250, 7], "u1"), {"_Unsigned": "false", "valid_range": np.array([-6, 100], "i1")}, True),
         (np.array([250, 7], "u1"), {"_Unsigned": "false", "valid_min": np.uint8(251)}, False),
+        (np.array([250, 7], "u1"), {"_Unsigned": "false", "valid_min": np.uint8(250)}, True),
         (np.array([1, 7]), {"valid_max": np.array([7])}, True),
     ],
 )

@@ -1,7 +1,7 @@
-90 faults, each in a fresh copy
+214 faults, each in a fresh copy
   caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  review 1: finished file replaced: test_first_finished_file_wins
-  caught  first block not written: test_pack_without_a_store_on_disk_and_back_to_text
+  caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
   caught  review 4: seal not compared: test_bad_exports_leave_no_file
   caught  review 4: missing chunk read as fill: test_round_trip_and_damage[f2]
   caught  review 5: digest ignores contents: test_damaged_pack_is_found
@@ -21,15 +21,15 @@
   caught  padding leaks NaN: test_padding_counts_as_missing
   caught  start ignores the offset: test_short_averages_and_offsets[1-step-10-3-7-False]
   caught  averages taken from the wrong steps: test_short_averages_and_offsets[some-10-3-7-False]
-  caught  seal covers part of the data: test_there_and_back
-  caught  failed replica left behind: test_what_has_no_clock_or_meaning_is_refused[data0-time 2 is 0 s after the last one]
-  caught  clock: irregular times pass: test_bad_files_are_refused[text1-time 3 is 1 ps after]
-  caught  clock: repeated times pass: test_what_has_no_clock_or_meaning_is_refused[data0-time 2 is 0 s after the last one]
-  caught  clock: coarse times pass: test_times_are_only_as_good_as_their_dtype[days since 1970-01-01]
+  caught  seal covers part of the data: test_round_trip_and_damage[f2]
+  caught  failed replica left behind: test_replica_is_all_or_nothing
+  caught  clock: irregular times pass: test_times_find_their_steps
+  caught  clock: repeated times pass: test_times_find_their_steps
+  caught  clock: coarse times pass: test_times_find_their_steps
   caught  clock: offset lost: test_times_find_their_steps
-  caught  clock: offset of a recorder lost: test_time_is_checked_as_a_simulator_counts_it
+  caught  clock: offset of a recorder lost: test_absent_rows_are_placed
   caught  trajectory: jumps stay: test_positions_are_whole_and_unchanged
-  caught  trajectory: images do not add up: test_positions_are_whole_and_unchanged
+  caught  trajectory: images do not add up: test_molecules_do_not_jump
   caught  trajectory: read in Angstrom: test_positions_are_whole_and_unchanged
   caught  trajectory: mixed frames pass: test_frames_with_other_contents_are_refused
   caught  trajectory: step counter wraps: test_step_numbers_give_exact_times
@@ -38,15 +38,15 @@
   caught  COLVAR: periodic domain lost: test_reference_file
   caught  COLVAR: gap that PLUMED cannot read: test_any_variable_can_be_written
   caught  COLVAR: start time lost: test_any_variable_can_be_written
-  caught  COLVAR: unmarked gap written: test_bad_exports_leave_no_file
-  caught  MDP: spellings hide a duplicate: test_json_is_strict
+  caught  COLVAR: unmarked gap written: test_lost_mask_is_refused
+  caught  MDP: spellings hide a duplicate: test_one_option_in_two_spellings_is_a_duplicate
   caught  MDP: value breaks its line: test_mdp_cannot_hold_what_text_cannot[options0]
   caught  JSON: unknown field dropped: test_json_is_strict
   caught  PLUMED: braces lost: test_json_and_text_round_trips[plumed]
   caught  PLUMED: duplicate keyword passes: test_bad_plumed_is_refused[a: B C=1 c=2-given twice]
   caught  splits: overlap passes: test_splits_do_not_overlap
   caught  clock: tolerance grows with the date: test_absolute_times_are_checked_as_closely
-  caught  clock: t0 ignored: test_a_real_buoy[False]
+  caught  clock: t0 ignored: test_times_find_their_steps
   caught  XTC: coarser rounding: test_xtc_there_and_back[md.xtc]
   caught  XTC: step counter overflows: test_times_and_step_numbers_of_an_xtc
   caught  XTC: start time lost: test_times_and_step_numbers_of_an_xtc
@@ -54,17 +54,16 @@
   caught  XTC: NaN written as positions: test_bad_xtc_exports_leave_nothing
   caught  XTC: NaN written as a box: test_bad_xtc_exports_leave_nothing
   caught  XTC: far positions garbled: test_bad_xtc_exports_leave_nothing
-  caught  GRO: columns overflow: test_bad_xtc_exports_leave_nothing
   caught  GRO: box transposed: test_xtc_of_a_selection_in_a_skewed_box
-  caught  trajectory: no box, no import: test_runs_without_a_box
+  caught  trajectory: no box, no import: test_a_topology_without_all_bonds_is_refused
   caught  trajectory: molecules stay split: test_positions_are_whole_and_unchanged
-  caught  series: absent rows read as zeros: test_a_real_buoy[False]
+  caught  series: absent rows read as zeros: test_series_with_gaps[1-f4]
   caught  series: diverged run passes: test_what_has_no_clock_or_meaning_is_refused[data12-1 readings are not finite, first at step 1]
   caught  groups: axes disagree: test_axes_of_a_group_must_agree
-  caught  clock: a hole taken for the step: test_what_has_no_clock_or_meaning_is_refused[data2-4 rows for 91 steps of 3600 s]
-  caught  clock: one wild stamp accepted: test_what_has_no_clock_or_meaning_is_refused[data2-4 rows for 91 steps of 3600 s]
+  caught  clock: a hole taken for the step: test_absent_rows_are_placed
+  caught  clock: one wild stamp accepted: test_absent_rows_are_placed
   caught  clock: late samples accepted: test_absent_rows_are_placed
-  caught  clock: accumulated rounding refused: test_time_is_checked_as_a_simulator_counts_it
+  caught  clock: accumulated rounding refused: test_absent_rows_are_placed
   caught  clock: rounding of FP32 times ignored: test_times_are_only_as_good_as_their_dtype[days since 1970-01-01]
   caught  maps: one open file per replica: test_many_replicas_need_few_open_files
   caught  packs: static array taken for a series: test_only_series_are_packed
@@ -77,7 +76,7 @@
   caught  CF: time bounds taken for a signal: test_what_does_not_change_in_time
   caught  CF: our own masks ignored: test_there_and_back
   caught  CF: dates lose their origin: test_a_real_buoy[False]
-  MISSED  CF: view loses its offset
+  caught  CF: view loses its offset: test_view_keeps_the_clock
   caught  CF: rounding in the wrong unit: test_times_are_only_as_good_as_their_dtype[days since 1970-01-01]
   caught  HDF5: unwritten parts read as zeros: test_what_was_never_written_is_not_zero
   caught  HDF5: lost source file read as zeros: test_what_was_never_written_is_not_zero
@@ -87,9 +86,130 @@
   caught  LeRobot: time stamps ignored: test_damaged_episodes_are_refused[<lambda>-up to 0.0.* s off their frame at 30 fps]
   caught  LeRobot: cut file not named: test_unreadable_datasets_say_why
   caught  LeRobot: change of task lost: test_sample_as_lerobot_wrote_it
-  caught  LeRobot: ragged rows: test_damaged_episodes_are_refused[<lambda>-encoder: nulls, or rows that are not of shape]
+  caught  LeRobot: ragged rows: test_rows_of_other_lengths_do_not_even_out
   caught  LeRobot: other storage: test_unreadable_datasets_say_why
-
-After adding test_view_keeps_the_clock, --match 'view loses':
-1 faults, each in a fresh copy
-  caught  CF: view loses its offset: test_view_keeps_the_clock
+  caught  cut: offset not moved: test_a_piece_packs_as_its_parent[1]
+  caught  cut: times start over: test_a_piece_packs_as_its_parent[1]
+  caught  cut: a row too early: test_a_piece_packs_as_its_parent[3]
+  caught  cut: rows from the start of the shard: test_a_piece_packs_as_its_parent[2]
+  caught  cut: start between readings: test_impossible_cuts_leave_nothing[pieces0-multiple of 4]
+  caught  cut: unfinished replica: test_impossible_cuts_leave_nothing[pieces0-multiple of 4]
+  caught  cut: count of the whole kept: test_a_piece_packs_as_its_parent[0]
+  caught  derive: comparison with a gap passes for a reading: test_derived_values_equal_a_direct_computation[0.1-1]
+  caught  derive: diverged result taken for a gap: test_a_diverging_function_is_not_a_gap
+  caught  derive: steps mixed: test_functions_that_mix_steps_are_refused[1-centre]
+  caught  derive: running sum passes: test_functions_that_mix_steps_are_refused[1-centre]
+  caught  derive: function works in place: test_functions_may_change_their_input
+  caught  derive: failed result left behind: test_damage_is_not_cut_or_derived
+  caught  derive: result on another clock: test_failed_derivations_leave_the_replica_alone[slow/y-<lambda>-inputs1-another clock]
+  caught  derive: axes disagree: test_channels_can_be_chosen
+  caught  derive: unfinished array replaced silently: test_what_a_killed_derivation_leaves_is_replaced_on_purpose
+  caught  derive: origin lost: test_derived_values_equal_a_direct_computation[0-1]
+  caught  recorder: views kept: test_each_step_is_kept[in-memory]
+  caught  recorder: dtype changes: test_a_bad_step_removes_the_replica[second0-differs from the first-None]
+  caught  recorder: attributes of nothing: test_attributes_need_a_variable
+  caught  OpenMM: first frame skipped: test_frames_are_those_of_the_run
+  caught  OpenMM: step size changes: test_a_change_of_step_size_is_noticed
+  caught  OpenMM: velocities at the wrong time: test_frames_are_those_of_the_run
+  caught  OpenMM: bonds to atoms left out: test_runs_can_go_on_in_another_replica
+  caught  OpenMM: box transposed: test_a_trajectory_file_of_the_same_run_agrees
+  caught  splits: families divided: test_families_are_never_divided
+  caught  splits: order of the names matters: test_families_are_never_divided
+  caught  archive: damage kept: test_a_store_in_a_bad_state_is_not_archived[damage]
+  caught  portable: no checksum: test_damage_to_a_portable_copy_is_seen
+  caught  series: mask starts late: test_series_with_gaps[1-f4]
+  caught  command line: damage reported as success: test_the_command_line_reports_damage
+  caught  lost: arrays not listed: test_replica_is_all_or_nothing
+  caught  lost: missing array verifies: test_what_is_gone_is_reported
+  caught  lost: unfinished replica verifies: test_a_store_in_a_bad_state_is_not_archived[unfinished]
+  caught  lost: folder without metadata: test_what_is_gone_is_reported
+  caught  leftovers of a killed deletion stay: test_leftovers_of_a_killed_deletion_do_not_come_back
+  caught  leftovers of a killed deletion unnoticed: test_leftovers_of_a_killed_deletion_do_not_come_back
+  caught  seal: chunk lost inside a shard: test_chunks_that_may_be_lost_are_not_sealed[shards1]
+  caught  mask: axes of its own lost: test_a_mask_keeps_its_own_axes
+  caught  clock: unknown unit: test_units_of_time_are_known_ones
+  caught  lost: mask of integers: test_a_lost_mask_stops_all_that_read_it
+  caught  packs: name of a moment taken: test_names_of_moments_are_taken
+  caught  packs: file depends on the order: test_files_change_only_with_the_format
+  caught  packs: last value rounded: test_values_that_would_change_unseen_are_refused[x0-attributes0-options0-would be rounded]
+  caught  packs: imaginary part lost: test_values_that_would_change_unseen_are_refused[x2-attributes2-options2-complex]
+  caught  packs: fraction rounded up: test_fractions_mean_what_they_say
+  caught  windows: fraction rounded up: test_fractions_mean_what_they_say
+  caught  packs: options unchecked: test_values_that_would_change_unseen_are_refused[x3-attributes3-options3-dtype one of]
+  caught  statistics: channel never read: test_a_channel_never_read_has_no_statistics
+  caught  windows: mask taken for indices: test_a_boolean_index_is_refused
+  caught  windows: gaps ignored: test_windows_match_direct_indexing[1-step-1-True]
+  caught  messages: row for step: test_messages_name_the_base_step
+  caught  packs: mask of another length: test_a_mask_must_fit_its_variable
+  caught  trajectory: nearest by rounding: test_molecules_are_followed_in_boxes_of_every_shape[dodecahedron]
+  caught  trajectory: deformed box: test_a_box_told_by_other_vectors_moves_nothing
+  caught  trajectory: atoms choose for themselves: test_every_molecule_of_a_solvated_protein_stays_whole
+  caught  trajectory: virtual sites left behind: test_virtual_sites_and_a_late_start
+  caught  trajectory: bonds missing: test_a_topology_without_all_bonds_is_refused
+  caught  trajectory: long molecules: test_positions_are_whole_and_unchanged
+  caught  trajectory: start time ignored: test_virtual_sites_and_a_late_start
+  caught  XTC: unit of the box: test_exports_check_all_that_they_write
+  caught  GRO: residues unchecked: test_exports_check_all_that_they_write
+  caught  COLVAR: gap in integers written as 0: test_gaps_go_out_and_come_back
+  caught  COLVAR: true and false as words: test_gaps_go_out_and_come_back
+  caught  COLVAR: gaps come back unmasked: test_gaps_go_out_and_come_back
+  caught  COLVAR: diverged result taken for a gap: test_gaps_are_told_value_by_value
+  caught  COLVAR: header on a cut line: test_a_killed_run_that_went_on
+  caught  PLUMED: line ends at a form feed: test_only_a_newline_ends_a_line
+  caught  MDP: other spelling kept: test_what_would_not_read_back_is_refused[<lambda>0]
+  caught  PLUMED: comment inside a value: test_what_would_not_read_back_is_refused[<lambda>2]
+  caught  CF: marker in FP64: test_a_marker_is_compared_as_the_file_holds_it[missing_value]
+  caught  CF: rows nobody wrote: test_what_nobody_wrote_is_not_data
+  caught  CF: packed times: test_a_packed_time_axis_is_unpacked
+  caught  CF: mask matched by place: test_masks_are_matched_by_the_names_of_their_axes
+  caught  CF: limits of decoded data: test_valid_limits_in_either_unit[x0-attrs0-False-True]
+  caught  CF: unsigned limits: test_valid_limits_in_either_unit[x7-attrs7-False-False]
+  caught  CF: single value left packed: test_single_values_are_decoded_too
+  caught  CF: dates taken for numbers: test_dates_and_climatologies_are_no_signals
+  caught  HDF5: times of another length: test_times_must_match_the_rows[50-shape0-one length]
+  caught  HDF5: marker in FP64: test_markers_are_compared_as_the_file_holds_them
+  caught  HDF5: external file: test_arrays_kept_in_another_file_are_refused
+  caught  HDF5: killed run unsuspected: test_a_run_killed_in_space_set_aside_is_suspected
+  caught  LeRobot: metadata incomplete: test_metadata_must_be_complete[<lambda>-total_episodes 3]
+  caught  LeRobot: episode listed twice: test_metadata_must_be_complete[<lambda>-listed twice]
+  caught  LeRobot: old file from the cache: test_a_file_written_anew_is_read_anew
+  caught  LeRobot: rows even out: test_rows_of_other_lengths_do_not_even_out
+  caught  LeRobot: fast recorder: test_stamps_of_a_fast_recorder
+  caught  cut: remainder of an offset lost: test_a_piece_packs_as_its_parent[3]
+  caught  cut: no start time without one before: test_a_piece_packs_as_its_parent[2]
+  caught  cut: piece of a piece forgets its run: test_arrays_at_the_top_masks_with_fewer_axes_and_pieces_of_pieces
+  caught  cut: copy under another name has no origin: test_no_split_divides_a_run_from_its_pieces
+  caught  cut: empty group kept: test_a_group_without_a_step_in_a_piece_is_left_out
+  caught  derive: output reused in the check: test_functions_may_reuse_their_output
+  caught  derive: last block unchecked: test_mixed_steps_show_in_small_channels_and_late[after a rest]
+  caught  derive: tolerance of the largest channel: test_mixed_steps_show_in_small_channels_and_late[beside a large channel]
+  caught  derive: infinity taken for a gap: test_infinity_is_never_a_gap
+  caught  derive: blocks of one step: test_functions_that_mix_steps_are_refused[1-centre]
+  caught  derive: new group without a clock: test_new_groups_get_the_clock_and_the_list
+  caught  derive: list of an older handle: test_new_groups_get_the_clock_and_the_list
+  caught  derive: failed group left behind: test_new_groups_get_the_clock_and_the_list
+  caught  recorder: offset lost: test_a_late_group_keeps_its_offset
+  caught  recorder: runs on after a NaN: test_a_nan_stops_the_recording_at_once
+  caught  recorder: clock unchecked: test_a_clock_that_cannot_run_is_refused[clock0]
+  caught  OpenMM: rounding of the clock: test_long_runs_outlast_the_rounding_of_their_clock
+  caught  OpenMM: long run cannot go on: test_long_runs_outlast_the_rounding_of_their_clock
+  caught  OpenMM: start time not given: test_a_wrong_request_costs_no_run[clock2-options2-pass that as `t0`]
+  caught  OpenMM: integrator inside another: test_a_leapfrog_inside_a_compound_is_one
+  caught  OpenMM: energies without a clock: test_frames_are_those_of_the_run
+  caught  splits: fractions rounded down: test_families_are_never_divided
+  caught  store: consolidated metadata believed: test_consolidated_metadata_hides_nothing
+  caught  archive: links not followed: test_an_archive_follows_links
+  caught  trajectory: box that shrinks: test_a_box_may_change_its_size_at_once[0.6]
+  caught  trajectory: only selected atoms tell where a molecule is: test_molecules_may_turn[index 0 11 12 30]
+  caught  trajectory: bonds of what is not selected: test_bonds_are_needed_for_what_is_selected
+  caught  trajectory: start of the replica not used: test_step_0_need_not_be_at_time_0
+  caught  verify: files behind fsspec taken for folders: test_an_archive_stands_in_for_its_store
+  caught  cut: lost array: test_a_lost_mask_stops_all_that_read_it
+  caught  COLVAR: gaps before a restart forgotten: test_gaps_are_told_value_by_value
+  caught  CF: unsigned rows nobody wrote: test_netcdfs_own_fill_value_is_found_beside_another_marker[x1]
+  caught  CF: signed limits: test_valid_limits_in_either_unit (missed at first; one row was added to that test, and the fault run again)
+  caught  CF: hidden values judged: test_what_a_mask_hides_need_not_be_valid[dims0-x0-attrs0]
+  caught  CF: limits to the last digit: test_valid_limits_in_either_unit[x9-attrs9-True-False]
+  caught  HDF5: marker that the dtype cannot hold: test_markers_are_compared_as_the_file_holds_them
+  caught  HDF5: marker of booleans: test_a_marker_counts_where_the_dtype_can_hold_it[-999]
+  caught  HDF5: marker that no array holds: test_markers_are_compared_as_the_file_holds_them
