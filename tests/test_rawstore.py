@@ -7,6 +7,8 @@ import numpy as np
 import pytest
 import zarr
 
+from malleate.__main__ import main
+from malleate.rawstore import archive
 from malleate.rawstore import ArrayWriter
 from malleate.rawstore import new_replica
 from malleate.rawstore import place_on_clock
@@ -15,6 +17,7 @@ from malleate.rawstore import seal
 from malleate.rawstore import verify
 from malleate.rawstore import write_array
 from malleate.rawstore import write_series
+from malleate.windowpack import build_pack
 
 DTYPES = ("f2", "f4", "f8", "i1", "u1", "i2", "u2", "i4", "u4", "i8", "u8", "?")
 
@@ -216,3 +219,57 @@ def test_axes_of_a_group_must_agree(tmp_path: Path) -> None:
         write_array(replica.create_group("g"), "x", np.ones((5, 2)))
         write_array(replica["g"], "mass", np.ones(9), dimensions=["atom"])
         write_array(replica.create_group("h"), "x", np.ones(6))
+
+
+def test_an_archive_stands_in_for_its_store(tmp_path: Path) -> None:
+    """One file gives the same pack as the folder, and cannot be added to."""
+    for name in "ab":
+        with new_replica(tmp_path / "raw", name, dt=1, dt_unit="s") as replica:
+            write_array(replica.create_group("g"), "x", sample("f4")[20:])
+    file = archive(tmp_path / "raw", tmp_path / "raw.zip")
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["raw.zip"]
+    packs = [build_pack(raw, tmp_path / f"p{i}", ["g/x"]) for i, raw in enumerate((tmp_path / "raw", str(file)))]
+    assert packs[0].name == packs[1].name
+    with (
+        pytest.raises(ValueError, match="cannot be added to"),
+        new_replica(file, "c", dt=1, dt_unit="s"),
+    ):
+        pass
+
+
+@pytest.mark.parametrize("harm", ["damage", "unfinished"])
+def test_a_store_in_a_bad_state_is_not_archived(tmp_path: Path, harm: str) -> None:
+    """An archive holds finished, undamaged replicas or does not exist."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", sample("i4"))
+    if harm == "unfinished":
+        replica.update_attributes({"complete": False})
+    else:
+        (chunk,) = (f for f in (tmp_path / "raw/a/g/x/c").rglob("*") if f.is_file())
+        chunk.unlink()
+    with pytest.raises(ValueError, match="unfinished replicas" if harm == "unfinished" else "ChunkNotFound"):
+        archive(tmp_path / "raw", tmp_path / "raw.zip")
+    assert [p.name for p in tmp_path.iterdir()] == ["raw"]
+
+
+def test_the_command_line_reports_damage(tmp_path: Path, monkeypatch, capsys) -> None:
+    """`verify` tells a store from a pack, and its exit status says if either is damaged."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", sample("f4")[20:])
+    pack = build_pack(tmp_path / "raw", tmp_path / "packs", ["g/x"])
+
+    def run(*words: object) -> int:
+        """Run one command."""
+        monkeypatch.setattr("sys.argv", ["malleate", *map(str, words)])
+        return main()
+
+    assert [run("verify", path) for path in (tmp_path / "raw", pack)] == [0, 0]
+    assert run("show", tmp_path / "raw") == 0 and "g/x  float32 (280, 7)" in capsys.readouterr().out
+    (chunk,) = (f for f in (tmp_path / "raw/a/g/x/c").rglob("*") if f.is_file())
+    chunk.unlink()
+    (file,) = (tmp_path / "packs/files").glob("*.safetensors")
+    data = bytearray(file.read_bytes())
+    data[-1] ^= 1
+    file.write_bytes(data)
+    assert [run("verify", path) for path in (tmp_path / "raw", pack)] == [1, 1]
+    assert "a/g/x" in capsys.readouterr().out

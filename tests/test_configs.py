@@ -3,9 +3,11 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from malleate.configs import Action
+from malleate.configs import draw_splits
 from malleate.configs import from_json
 from malleate.configs import Mdp
 from malleate.configs import Plumed
@@ -129,3 +131,28 @@ def test_splits_do_not_overlap() -> None:
     for lists in ((("a",), ("a",), ()), (("a", "a"), (), ()), ((), ("a",), ())):
         with pytest.raises(ValueError, match="twice|no training"):
             Splits(*lists)
+
+
+def test_families_are_never_divided() -> None:
+    """Pieces of one run stay together, everything is used once, and only the seed decides."""
+    names = [f"run{k:02d}-{piece}" for k in range(20) for piece in range(1 + k % 3)]
+
+    def draw(seed: int, order: list[str]) -> Splits:
+        """Draw 4 families for eval and 2 for test."""
+        rng = np.random.default_rng(seed)
+        return draw_splits(order, rng, eval=0.2, test=0.1, family=lambda name: name.split("-")[0])
+
+    found = draw(0, names)
+    parts = found.train, found.eval, found.test
+    assert sorted(n for part in parts for n in part) == sorted(names)
+    families = [{n.split("-")[0] for n in part} for part in parts]
+    assert [len(f) for f in families] == [14, 4, 2] and not families[0] & families[1] and not families[1] & families[2]
+    assert not families[0] & families[2]
+    assert draw(0, names[::-1]) == found and len({draw(seed, names) for seed in range(8)}) == 8
+
+
+@pytest.mark.parametrize(("count", "eval", "test"), [(2, 0.1, 0.1), (10, 0.6, 0.5), (10, 1.0, 0), (10, -0.1, 0)])
+def test_splits_that_leave_no_training_set_are_refused(count: int, eval: float, test: float) -> None:
+    """Every set asked for gets a family, and training is one of them."""
+    with pytest.raises(ValueError, match="train|do not fill"):
+        draw_splits(map(str, range(count)), np.random.default_rng(0), eval=eval, test=test)

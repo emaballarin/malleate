@@ -86,7 +86,8 @@ def openmm_to_raw(
             raise ValueError(f"frame {n} is at {now} ps, not {times[n]}: does the step size change?")
         for k, writer in writers.items():
             x = getattr(state, f"get{k.title()}")(asNumpy=True).value_in_unit(UNITS[k][1])
-            writer.append(x[None, chosen].astype("f4"))
+            with np.errstate(over="ignore"):  # a diverged run: the writer refuses it
+                writer.append(x[None, chosen].astype("f4"))
         for k, writer in scalars.items():
             value = getattr(state, f"get{k.title()}Energy")().value_in_unit(unit.kilojoule_per_mole)
             writer.append(np.array([value]))
