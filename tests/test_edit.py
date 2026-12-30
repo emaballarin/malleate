@@ -220,8 +220,10 @@ def test_derived_values_equal_a_direct_computation(tmp_path: Path, monkeypatch, 
         lambda x: np.nan_to_num(np.diff(x, axis=0, append=x[-1:])),
         lambda x: np.nan_to_num(np.diff(x, axis=0, prepend=x[:1])),
         lambda x: x - len(x),
+        lambda x: x + 1e-5 * np.nan_to_num(np.concatenate([x[:1], x[:-1]])),
+        lambda x: x + 1e-5 * np.nan_to_num(np.concatenate([x[1:], x[-1:]])),
     ],
-    ids=["centre", "sum", "difference", "reverse", "next", "previous", "length"],
+    ids=["centre", "sum", "difference", "reverse", "next", "previous", "length", "faint previous", "faint next"],
 )
 @pytest.mark.parametrize("block", [1, 1 << 25])
 def test_functions_that_mix_steps_are_refused(tmp_path: Path, monkeypatch, mixes, block: int) -> None:
@@ -554,9 +556,9 @@ def test_a_failure_leaves_nothing_in_a_group_with_an_old_listing(tmp_path: Path,
     zarr.open_group(tmp_path / "raw")["run"]["fast"].attrs["note"] = "x"
     before = verify(writable(tmp_path / "raw"))
     monkeypatch.setattr("malleate.edit.BLOCK", 1000)
-    calls = iter(range(99))
-    with pytest.raises(ZeroDivisionError):
-        derive(writable(tmp_path / "raw"), "fast/y", lambda x: 2 * x if next(calls) < 4 else 1 / 0, ["fast/pos"])
+    begun = tmp_path / "raw/run/fast/y"
+    with pytest.raises(ZeroDivisionError):  # once a part of it is written
+        derive(writable(tmp_path / "raw"), "fast/y", lambda x: 1 / 0 if begun.exists() else 2 * x, ["fast/pos"])
     assert not list((tmp_path / "raw/run/fast").glob("y*")) and before == verify(writable(tmp_path / "raw")) == {}
 
 

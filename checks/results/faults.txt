@@ -1,4 +1,4 @@
-271 faults, each in a fresh copy: 270 in one run on the commit "Fix what the fifth review found", 30/12/2026 03:07; the one marked * by hand on the commit after it, once its test was sharpened
+276 faults, each in a fresh copy: 274 in one run on the commit "617 tests; the temporary environment is gone", 30/12/2026 03:39; the two marked * were missed there, and caught on the commit after it, once their tests were sharpened
   caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  review 1: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
@@ -228,7 +228,6 @@
   caught  CF: sign of a marker ignored: test_a_marker_of_another_dtype_marks_nothing_else
   caught  derive: sums that cancel refused: test_rounding_is_no_mixing_of_steps
   caught  derive: loss unknown to an older handle: test_older_handles_know_of_no_loss
-  caught  derive: stale listing of the group: test_a_failure_leaves_nothing_in_a_group_with_an_old_listing
   caught  cut: replica that is a store of its own has no name: test_pieces_of_a_replica_opened_by_itself_know_its_name
   caught  verify: attributes of an older handle: test_older_handles_know_of_no_loss
   caught  view: lost mask, older handle: test_a_view_through_an_old_listing_misses_a_lost_mask
@@ -253,11 +252,8 @@
   caught  expected moves: no warning: test_wrong_moves_can_be_expected[0.14-0.35]
   caught  derive: output reused in the check: test_functions_may_reuse_their_output
   caught  derive: tolerance too wide: test_mixed_steps_show_in_every_precision[FP16 differences]
-  caught  derive: earlier steps mixed in: test_fine_time_stamps_do_not_excuse_mixing[sum-ns]
   caught  derive: later steps mixed in: test_functions_that_mix_steps_are_refused[1-next]
   caught  derive: length of a block mixed in: test_functions_that_mix_steps_are_refused[1-length]
-  caught  derive: spread of half a block: test_rounding_is_no_mixing_of_steps
-  caught  cut: name of a link or a dot: test_a_store_of_its_own_keeps_its_name[trial (1)]
   caught  cut: name of an archive: test_a_store_of_its_own_keeps_its_name[trial (1)]
   caught  families: old listing: test_families_know_replicas_written_since
   caught  expected moves: alike on all axes: test_wrong_moves_are_expected_where_they_happen[plane]
@@ -265,8 +261,17 @@
   caught  expected moves: bound and free ones together: test_wrong_moves_are_expected_where_they_happen[half bound]
   caught  expected moves: first box for all: test_wrong_moves_in_a_box_that_shrinks
   caught  S3: listings behind a wrapper: test_what_others_upload_is_seen
+  caught  S3: listings of the file system below: test_what_others_upload_is_seen
   caught  CF: attribute called dtype, with limits: test_an_attribute_may_be_called_dtype
   caught  packs: long values out of line: test_every_tensor_lies_in_line
   caught  packs: mean of overflow is a gap: test_a_mean_that_overflows_both_ways_is_refused
   caught  packs: earlier format 1 read: test_packs_from_before_the_number_was_reset_are_refused
-* caught  S3: listings of the file system below: test_what_others_upload_is_seen
+  caught  derive: function works in place, on the half: test_functions_may_change_their_input
+  caught  derive: time stamps excuse mixing: test_fine_time_stamps_do_not_excuse_mixing[place-ns]
+  caught  derive: short last block refused: test_a_short_last_block_is_not_held_against_a_function
+  caught  derive: functions that do not repeat themselves refused: test_a_function_need_not_repeat_itself_to_the_last_digit
+  caught  cut: name of what a link leads to: test_a_store_of_its_own_keeps_its_name[trial (1)]
+  caught  store: file system of another library: test_a_store_on_a_file_system_of_another_library
+  caught  expected moves: short runs by molecule: test_wrong_moves_can_be_expected[0.14-0.35]
+* caught  derive: stale listing of the group: test_a_failure_leaves_nothing_in_a_group_with_an_old_listing
+* caught  derive: earlier steps mixed in: test_functions_that_mix_steps_are_refused[1-faint previous]
