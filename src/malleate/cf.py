@@ -154,7 +154,7 @@ def check_limits(name: Hashable, x: xr.Variable, values: np.ndarray, ok: np.ndar
             raise ValueError(f"{name}: {key} is text, and would exclude nothing")
         within = values
         if limit.dtype.kind in "iu":
-            within, bits = packed, 8 * np.dtype(packing.get("dtype", x.dtype)).itemsize
+            within, bits = packed, 8 * np.dtype(x.encoding.get("dtype", x.dtype)).itemsize
             limit = int(limit)
             limit += 2**bits * ((sign == "u" and limit < 0) - (sign == "i" and limit >= 2 ** (bits - 1)))
         elif values.dtype.kind == "f":

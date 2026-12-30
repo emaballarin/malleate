@@ -430,3 +430,4 @@ def test_an_attribute_may_be_called_dtype(tmp_path: Path) -> None:
     replica = load(series(np.array([1, 2], "i2"), dtype="REAL", scale_factor=0.5), tmp_path / "raw")
     assert replica["signals/x"].attrs["dtype"] == "REAL" and replica["signals/x"].attrs["packed_dtype"] == "<i2"
     load(series(np.array([1.0, 2.0]), dtype="REAL"), tmp_path / "raw2")
+    load(series(np.array([1, 2], "i2"), dtype="REAL", valid_max=np.int16(5)), tmp_path / "raw3")

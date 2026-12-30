@@ -1,5 +1,6 @@
 """Check packs and windows against direct indexing, and check that damage is refused."""
 
+import json
 import multiprocessing
 import pickle
 import resource
@@ -757,6 +758,38 @@ def test_one_way_to_say_a_dtype(tmp_path: Path) -> None:
     mixed = wp.build_pack(tmp_path / "raw", tmp_path / "packs", names, dtype={"arm/q": "<f8"})
     tensors = wp.map_tensors(wp.replica_path(mixed, "a"))
     assert (tensors["arm/q"].dtype, tensors["cam/rgb"].dtype) == (np.float64, np.float32)
+    said = [{"cam/rgb": "|u1"}, {"cam/rgb": np.dtype("u1")}]
+    assert len({wp.build_pack(tmp_path / "raw", tmp_path / "packs", names, dtype=d) for d in said}) == 1
+    assert wp.build_pack(tmp_path / "raw", tmp_path, names[:1], dtype=np.dtype("u1"))
+
+
+def test_every_tensor_lies_in_line(tmp_path: Path) -> None:
+    """An odd number of short values does not shift the long ones behind them."""
+    x = np.arange(45.0).reshape(15, 3)
+    write_one(tmp_path / "raw", a=(x, {}), b=(x, {}), c=(x.astype("u1"), {}))
+    dtype = {"g/a": "<f4", "g/b": "<f8", "g/c": "|u1"}
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/c", "g/a", "g/b"], dtype=dtype)
+    tensors = wp.map_tensors(wp.replica_path(pack, "a"))
+    assert all(t.ctypes.data % t.itemsize == 0 for t in tensors.values())
+    for name in "abc":
+        np.testing.assert_array_equal(tensors[f"g/{name}"], x)
+
+
+def test_a_mean_that_overflows_both_ways_is_refused(tmp_path: Path) -> None:
+    """It is NaN, which would pass for a gap."""
+    x = np.tile([1.7e308, 1.7e308, -1.7e308, -1.7e308], 4)
+    write_one(tmp_path / "raw", x=(x, {"reduce": "mean"}))
+    with pytest.raises(ValueError, match="overflow"), np.errstate(all="ignore"):
+        wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=16, average=16, dtype="<f8")
+
+
+def test_packs_from_before_the_number_was_reset_are_refused(tmp_path: Path) -> None:
+    """The first format was called 1 as well, and told one dtype for all."""
+    write_one(tmp_path / "raw", x=(np.arange(9.0), {}))
+    path = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"]) / "pack.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"dtype": "<f4"}))
+    with pytest.raises(ValueError, match="earlier format"):
+        wp.read_spec(path.parent)
 
 
 @pytest.mark.parametrize(

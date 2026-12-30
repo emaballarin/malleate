@@ -30,8 +30,8 @@ from zarr.codecs import ZstdCodec
 from zarr.codecs.numcodecs import PCodec
 from zarr.core.sync import sync
 from zarr.errors import ChunkNotFoundError
-from zarr.storage import FsspecStore
 from zarr.storage import StoreLike
+from zarr.storage import WrapperStore
 from zarr.storage import ZipStore
 
 CHUNK, SHARD = 4 << 20, 128 << 20  # uncompressed bytes
@@ -635,6 +635,11 @@ def open_raw(raw: StoreLike | zarr.Group, mode: Literal["r", "a"] = "r") -> zarr
                 raise ValueError(f"{raw}: an archive cannot be added to")
             raw = ZipStore(raw, mode="r")
         root = zarr.open_group(raw, mode=mode, use_consolidated=False)
-    if isinstance(root.store, FsspecStore):
-        root.store.fs.invalidate_cache()
+    store = root.store
+    while isinstance(store, WrapperStore):
+        store = store._store
+    layer = getattr(store, "fs", None)
+    while layer is not None:  # a file system may stand on another
+        layer.invalidate_cache()
+        layer = getattr(layer, "fs", None) or getattr(layer, "sync_fs", None)
     return root

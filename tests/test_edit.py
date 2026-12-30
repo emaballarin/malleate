@@ -15,6 +15,7 @@ from malleate.edit import cut
 from malleate.edit import derive
 from malleate.edit import families
 from malleate.edit import fingerprint
+from malleate.rawstore import archive
 from malleate.rawstore import arrays
 from malleate.rawstore import new_replica
 from malleate.rawstore import open_raw
@@ -216,8 +217,11 @@ def test_derived_values_equal_a_direct_computation(tmp_path: Path, monkeypatch, 
         lambda x: np.nan_to_num(x).cumsum(0),
         lambda x: np.gradient(x, axis=0),
         lambda x: x[::-1],
+        lambda x: np.nan_to_num(np.diff(x, axis=0, append=x[-1:])),
+        lambda x: np.nan_to_num(np.diff(x, axis=0, prepend=x[:1])),
+        lambda x: x - len(x),
     ],
-    ids=["centre", "sum", "difference", "reverse"],
+    ids=["centre", "sum", "difference", "reverse", "next", "previous", "length"],
 )
 @pytest.mark.parametrize("block", [1, 1 << 25])
 def test_functions_that_mix_steps_are_refused(tmp_path: Path, monkeypatch, mixes, block: int) -> None:
@@ -426,18 +430,17 @@ def test_mixed_steps_show_in_every_precision(tmp_path: Path, monkeypatch, dtype:
         derive(replica, "g/y", mixes, ["g/x"])
 
 
-def test_rounding_is_no_mixing_of_steps(tmp_path: Path) -> None:
-    """A channel that is 0 but for rounding, which differs with the rows around it, is an honest result."""
-    rng = np.random.default_rng(0)
+def test_rounding_is_no_mixing_of_steps(tmp_path: Path, monkeypatch) -> None:
+    """A channel that is 0 but for rounding, which differs with the number of rows, is an honest result."""
     replica = make(tmp_path / "raw", 11, gaps=0)
-    noise = iter(rng.normal(size=(9, 203, 1)) * 1e-6)
-    for k in range(2):  # as a matrix product rounds, whose blocks depend on the number of rows
-        derive(
-            replica,
-            f"fast/y{k}",
-            lambda x: np.stack([x[:, 0, 0], next(noise)[: len(x), 0]], 1).astype("f4"),
-            ["fast/pos"],
-        )
+    monkeypatch.setattr("malleate.edit.BLOCK", 67 * 5 * 3 * 4)  # two steps in the last block
+
+    def rounded(x: np.ndarray) -> np.ndarray:
+        """Round as a matrix product does, whose inner blocks depend on the number of rows."""
+        noise = np.random.default_rng(len(x)).normal(size=len(x)) * 1e-6
+        return np.stack([x[:, 0, 0], noise], 1).astype("f4")
+
+    derive(replica, "fast/y", rounded, ["fast/pos"])
 
 
 def writable(raw: Path) -> zarr.Group:
@@ -565,3 +568,52 @@ def test_pieces_of_a_replica_opened_by_itself_know_its_name(tmp_path: Path) -> N
     pack_to_raw(build_pack(tmp_path / "pieces", tmp_path, ["fast/pos"]), tmp_path / "back")
     for raw in ("pieces", "back"):
         assert {families(open_raw(tmp_path / raw))(name) for name in "ab"} == {"run"}
+
+
+@pytest.mark.parametrize("unit", [1, 1e3, 1e9], ids=["s", "ms", "ns"])
+@pytest.mark.parametrize(
+    "mixes",
+    [
+        lambda t, w: w - w.mean(0),
+        lambda t, w: w.cumsum(0),
+        lambda t, w: np.gradient(w, axis=0),
+        lambda t, w: np.diff(w, axis=0, append=w[-1:]),
+        lambda t, w: (w - w.mean(0)) / w.std(0),
+    ],
+    ids=["centre", "sum", "difference", "next", "standardise"],
+)
+def test_fine_time_stamps_do_not_excuse_mixing(tmp_path: Path, monkeypatch, unit: float, mixes) -> None:
+    """A clock in ns varies by 1e12 within minutes, and says nothing about how a rotation rate is rounded."""
+    monkeypatch.setattr("malleate.edit.BLOCK", 1 << 14)
+    rng = np.random.default_rng(0)
+    with new_replica(tmp_path / "raw", "a", dt=5, dt_unit="ms") as replica:
+        group = replica.create_group("imu")
+        write_array(group, "t", (0.005 * unit * np.arange(6000)).astype("i8" if unit > 1 else "f8"))
+        write_array(group, "w", rng.normal(size=(6000, 4)))
+    with pytest.raises(ValueError, match="depend on their neighbours"):
+        derive(replica, "imu/y", lambda t, w: mixes(t, w).astype("f4"), ["imu/t", "imu/w"])
+
+
+@pytest.mark.parametrize("name", ["trial (1)", "run>", "a.b", "run"])
+def test_a_store_of_its_own_keeps_its_name(tmp_path: Path, monkeypatch, name: str) -> None:
+    """However it was opened, its pieces belong to the replica that others know by that name."""
+    x = np.arange(20.0)
+    with new_replica(tmp_path / "raw", name, dt=1, dt_unit="s") as replica:
+        write_array(replica, "x", x)
+    (tmp_path / "link").symlink_to(tmp_path / "raw" / name)
+    monkeypatch.chdir(tmp_path / "raw" / name)
+    for k, path in enumerate([tmp_path / "raw" / name, f"../{name}/", ".", tmp_path / "link"]):
+        cut(zarr.open_group(path), tmp_path / "pieces", {f"p{k}": (0, 10)})
+    archive(tmp_path / "raw" / name, tmp_path / f"{name}.zip")
+    cut(open_raw(tmp_path / f"{name}.zip"), tmp_path / "pieces", {"zip": (0, 10)})
+    root = open_raw(tmp_path / "pieces")
+    assert {families(root)(piece) for piece in root.group_keys()} == {name}
+
+
+def test_families_know_replicas_written_since(tmp_path: Path) -> None:
+    """A handle opened by old metadata tells of those too."""
+    make(tmp_path / "raw", 19)
+    zarr.consolidate_metadata(tmp_path / "raw")
+    old = zarr.open_group(tmp_path / "raw")
+    cut(writable(tmp_path / "raw"), tmp_path / "raw", {"piece": (0, 40)})
+    assert families(old)("piece") == "run"

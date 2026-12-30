@@ -42,6 +42,7 @@ from .rawstore import write_array
 from .topology import write_atoms
 
 UNITS = {"positions": "nm", "velocities": "nm/ps", "forces": "kJ/(mol nm)"}
+LONG = 100  # moves of one molecule that tell how far it goes
 FAR = 999  # nm. A .gro has no room beyond, and an .xtc garbles frames from some 3000 nm on
 NEIGHBOURS = np.stack(np.meshgrid(*[[-1, 0, 1]] * 3, indexing="ij"), -1).reshape(-1, 3)
 
@@ -203,7 +204,7 @@ def nearest_images(moves: np.ndarray, box: np.ndarray) -> tuple[np.ndarray, floa
 def follow(
     whole: np.ndarray, before: np.ndarray, molecule: np.ndarray, box: np.ndarray
 ) -> tuple[np.ndarray, float, np.ndarray]:
-    """Return the images that bring whole molecules nearest to where they were, the furthest move, and all squared.
+    """Return the images that bring whole molecules nearest to where they were, the furthest move, and all moves.
 
     Positions are in units of the box vectors, and `molecule` numbers the molecule of each
     atom from 0. Molecules move as one, however much they turn or change shape.
@@ -211,25 +212,43 @@ def follow(
     mean = np.stack([np.bincount(molecule, m) for m in (whole - before).T], 1)
     mean /= np.bincount(molecule)[:, None]
     shifts, furthest = nearest_images(mean, box)
-    return shifts[molecule], furthest, np.square((mean - shifts) @ box).sum(1)
+    return shifts[molecule], furthest, (mean - shifts) @ box
 
 
-def expected_wrong_moves(squares: np.ndarray, sizes: np.ndarray, count: int, box: np.ndarray) -> float:
-    """Estimate how many moves were given a wrong image, from how far molecules moved.
+def expected_wrong_moves(
+    moves: np.ndarray, outer: np.ndarray, sizes: np.ndarray, count: int, boxes: np.ndarray
+) -> float:
+    """Estimate how many moves were given a wrong image, from how molecules moved.
 
-    `squares` sums the squared moves of each molecule over `count` moves, and `sizes` tells
-    its number of atoms: those of one size are taken for one kind. A molecule that moves at
-    random, by s per axis, ends beyond the plane half way to a neighbouring image at distance
-    d in Q(d / 2s) of its moves. That was checked with known paths: right to some 10% while
-    fewer than 5% are wrong, and too low beyond, because a move that was mistaken looks short.
+    `moves` sums the `count` moves of each molecule, `outer` their products with themselves,
+    axis by axis, and `sizes` tells its number of atoms. A molecule whose moves have the mean
+    m and the spread s along the way to a neighbouring image at distance d ends beyond the
+    plane half way there in Q((d / 2 - m) / s) of them, if they are random. Molecules of one
+    size are taken for one kind, and in long runs each also by itself, since some may be
+    bound: the larger number counts.
     """
     kind = np.unique(sizes, return_inverse=True)[1]
-    moves = np.bincount(kind) * count
-    spread = np.sqrt(np.bincount(kind, squares) / (3 * moves))
-    neighbours = np.linalg.norm(np.delete(NEIGHBOURS, 13, 0) @ box, axis=1)
+    kinds = np.zeros((kind.max() + 1, 3)), np.zeros((kind.max() + 1, 3, 3))
+    np.add.at(kinds[0], kind, moves)
+    np.add.at(kinds[1], kind, outer)
+    groups = [(np.bincount(kind) * count, *kinds)]
+    if count >= LONG:
+        groups.append((np.full(len(sizes), count), moves, outer))
+    some = boxes[np.unique(np.linspace(0, len(boxes) - 1, 64).round().astype(int))].astype("f8")
+    return max(float(np.mean([wrong_in(box, *group) for box in some])) for group in groups)
+
+
+def wrong_in(box: np.ndarray, number: np.ndarray, moves: np.ndarray, outer: np.ndarray) -> float:
+    """Return how many of their moves molecules of some kinds would end beyond a plane, in one box."""
+    mean = moves / number[:, None]
+    spread = outer / number[:, None, None] - mean[:, :, None] * mean[:, None]
+    neighbours = np.delete(NEIGHBOURS, 13, 0) @ box
+    far = np.linalg.norm(neighbours, axis=1)
+    towards = neighbours / far[:, None]
+    along = np.sqrt(np.maximum(np.einsum("ni,kij,nj->kn", towards, spread, towards), 0))
     with np.errstate(divide="ignore"):  # molecules at rest
-        beyond = erfc(neighbours[:, None] / spread / 8**0.5).sum(0) / 2
-    return float((moves * np.minimum(beyond, 1)).sum())
+        beyond = erfc((far / 2 - mean @ towards.T) / along / 2**0.5) / 2
+    return float((number * np.minimum(beyond.sum(1), 1)).sum())
 
 
 def same_lattice(former: np.ndarray, box: np.ndarray) -> np.ndarray:
@@ -269,7 +288,7 @@ def write_frames(
         members = np.flatnonzero(np.isin(molecule, molecule[atoms.indices]))
         towards, own = np.searchsorted(members, towards[members]), np.searchsorted(members, atoms.indices)
         molecule, ways = np.unique(molecule[members], return_inverse=True)[1], doublings(towards)
-    before, former, furthest, squares = None, None, 0.0, 0.0
+    before, former, furthest, moves, outer = None, None, 0.0, 0.0, 0.0
     for n, frame in enumerate(universe.trajectory):
         has = [k for k in UNITS if getattr(frame, f"has_{k}")]
         if has != kept or (frame.dimensions is None) != (boxes is None):
@@ -283,8 +302,9 @@ def write_frames(
             fractions = universe.atoms.positions[members] @ inverse
             images = whole_images(fractions, towards, ways)
             if n:
-                shifts, move, squared = follow(fractions - images, before @ same_lattice(former, box), molecule, box)
-                images, furthest, squares = images + shifts, max(furthest, move), squares + squared
+                shifts, far, moved = follow(fractions - images, before @ same_lattice(former, box), molecule, box)
+                images, furthest = images + shifts, max(furthest, far)
+                moves, outer = moves + moved, outer + moved[:, :, None] * moved[:, None]
             before, former = fractions - images, box
             images = images[own]
             moved = images.any(1)
@@ -300,8 +320,8 @@ def write_frames(
     if boxes is not None:
         write_array(group, "box", boxes, units="nm")
         group.attrs["furthest_move"] = furthest
-        sizes, mean_box = np.bincount(molecule), boxes.mean(0, dtype="f8")
-        wrong = expected_wrong_moves(squares, sizes, count - 1, mean_box) if count > 1 else 0.0
+        sizes = np.bincount(molecule)
+        wrong = expected_wrong_moves(moves, outer, sizes, count - 1, boxes) if count > 1 else 0.0
         group.attrs["expected_wrong_moves"] = wrong
         if wrong >= 1:
             warnings.warn(

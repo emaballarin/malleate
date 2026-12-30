@@ -22,6 +22,7 @@ from malleate.rawstore import new_replica
 from malleate.rawstore import write_array
 from malleate.trajectory import clock_of
 from malleate.trajectory import expected_wrong_moves
+from malleate.trajectory import follow
 from malleate.trajectory import raw_to_xtc
 from malleate.trajectory import trajectory_to_raw
 from malleate.windowpack import build_pack
@@ -590,11 +591,61 @@ def test_wrong_moves_can_be_expected(tmp_path: Path, spread: float, tolerance: f
         assert wrong > 20 and abs(group.attrs["expected_wrong_moves"] / wrong - 1) < tolerance
 
 
+def wander(steps: np.ndarray, boxes: np.ndarray) -> tuple[int, float]:
+    """Follow molecules on known paths; return how many moves went wrong, and how many were expected to."""
+    x = np.random.default_rng(0).random((steps.shape[1], 3)) @ boxes[0] + steps.cumsum(0)
+    paths = np.concatenate([x[:1] - steps[0], x])
+    molecule, before, wrong, moves, outer = np.arange(steps.shape[1]), None, 0, 0.0, 0.0
+    for k, (here, box) in enumerate(zip(paths, boxes, strict=True)):
+        inside = here @ np.linalg.inv(box)
+        inside -= np.floor(inside)
+        if k:
+            images, _, moved = follow(inside, before, molecule, box)
+            inside = inside - images
+            wrong += int((np.abs(moved - (here - paths[k - 1])) > 1e-6).any(1).sum())
+            moves, outer = moves + moved, outer + moved[:, :, None] * moved[:, None]
+        before = inside
+    return wrong, expected_wrong_moves(moves, outer, np.ones(len(molecule)), len(steps), boxes)
+
+
+@pytest.mark.parametrize("case", ["free", "plane", "pore", "half bound", "drift", "few frames"])
+def test_wrong_moves_are_expected_where_they_happen(case: str) -> None:
+    """In a membrane, in a pore, beside molecules that are bound, and in a stream."""
+    rng, frames = np.random.default_rng(13), 5 if case == "few frames" else 300
+    steps = rng.normal(scale=0.16, size=(frames, 60_000 // frames, 3))
+    if case == "plane":
+        steps[:, :, 2] *= 0.05
+    if case == "pore":
+        steps[:, :, :2] *= 0.05
+        steps *= 1.1
+    if case == "half bound":
+        steps[:, ::2] *= 0.1
+    if case == "drift":
+        steps = steps * 0.2 + [0.35, 0, 0]
+    wrong, expected = wander(5 * steps, np.repeat(5 * np.eye(3)[None], frames + 1, 0))
+    if case == "drift":
+        assert wrong == 0 and expected < 1
+    else:
+        assert wrong > 50 and 0.7 < expected / wrong < 1.6
+
+
+def test_wrong_moves_in_a_box_that_shrinks() -> None:
+    """The later frames of a box that halves are the dangerous ones."""
+    steps = np.random.default_rng(14).normal(scale=1.0, size=(200, 300, 3))
+    boxes = np.linspace(12, 6, 201)[:, None, None] * np.eye(3)
+    kind, count = np.zeros((300, 3)), len(steps)
+    outer = np.repeat(count * np.eye(3)[None], 300, 0)
+    told = expected_wrong_moves(kind, outer, np.ones(300), count, boxes)
+    true = sum(300 * 6 * math.erfc(box[0, 0] / 2 / 2**0.5) / 2 for box in boxes[1:])
+    assert told == pytest.approx(true, rel=0.15)
+
+
 def test_few_that_run_do_not_hide_among_many_that_rest() -> None:
     """Molecules of each size are judged by themselves."""
     sizes = np.array([3] + [1] * 1000)  # one moves by 0.9 nm per axis and frame in a cube of 5 nm
-    squares = 59 * 3 * np.where(sizes == 3, 0.9, 0.01) ** 2
+    outer = 59 * np.where(sizes == 3, 0.9, 0.01)[:, None, None] ** 2 * np.eye(3)
     beyond = sum(
         count * math.erfc(d / 2 / 0.9 / 2**0.5) / 2 for count, d in ((6, 5), (12, 5 * 2**0.5), (8, 5 * 3**0.5))
     )
-    assert expected_wrong_moves(squares, sizes, 59, 5 * np.eye(3)) == pytest.approx(59 * beyond, rel=1e-9)
+    told = expected_wrong_moves(np.zeros((1001, 3)), outer, sizes, 59, np.repeat(5 * np.eye(3)[None], 60, 0))
+    assert told == pytest.approx(59 * beyond, rel=1e-9)

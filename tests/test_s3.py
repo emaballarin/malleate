@@ -9,7 +9,10 @@ from urllib.request import urlopen
 import numpy as np
 import pytest
 import zarr
+from fsspec.implementations.dirfs import DirFileSystem
 from zarr.errors import ChunkNotFoundError
+from zarr.storage import FsspecStore
+from zarr.storage import LoggingStore
 
 from malleate.edit import cut
 from malleate.edit import derive
@@ -126,9 +129,15 @@ def test_what_others_upload_is_seen(client, tmp_path: Path) -> None:
         write_array(replica.create_group("g"), "x", np.arange(9.0))
     root = open_raw(raw)
     assert [*root.group_keys()] == ["a"] and verify(root) == {}
+    logging = LoggingStore(FsspecStore.from_url(raw), log_level="ERROR")
+    below = FsspecStore(DirFileSystem("lab/raw.zarr", root.store.fs, asynchronous=True), path="")
+    wrapped = [zarr.open_group(store, mode="r") for store in (logging, below)]
+    assert all([*old.group_keys()] == ["a"] for old in wrapped)
     for item in client.list_objects_v2(Bucket="lab", Prefix="raw.zarr/a/")["Contents"]:
         key = item["Key"]
         client.copy_object(Bucket="lab", Key=key.replace("/a/", "/b/"), CopySource={"Bucket": "lab", "Key": key})
+    for old in wrapped:
+        assert sorted(open_raw(old).group_keys()) == ["a", "b"]
     assert sorted(open_raw(raw).group_keys()) == ["a", "b"]
     pack = build_pack(raw, tmp_path, ["g/x"])
     assert sorted(read_spec(pack)["replicas"]) == ["a", "b"]

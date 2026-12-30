@@ -247,7 +247,7 @@ def cast(y: np.ndarray, ok: np.ndarray, dtype: np.dtype, rule: dict, path: str) 
         if (rows.any(1) != rows.all(1)).any():
             raise ValueError(f"{path}: steps are partly missing, which bytes cannot tell: pack it as '<f4'")
         return out
-    if np.isinf(out).any():  # readings are finite, so a mean or a cast went too far
+    if not np.isfinite(out).all():  # readings are finite, so a mean or a cast went too far
         raise ValueError(f"{path}: values overflow {dtype}" + ", pack as '<f8'" * (dtype.itemsize < 8))
     if rule.get("reduce") == "circular":
         lo, hi = (np.asarray(v, dtype) for v in rule["range"])
@@ -287,8 +287,8 @@ class Moments:
 def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) -> None:
     """Write one replica's variables on the pack's clock, with their moments."""
     small, big = {}, {}
-    # a file does not depend on the order asked for, and bytes come last, or they would shift what follows
-    for name, p in sorted(plans.items(), key=lambda item: (item[1]["dtype"] == np.uint8, item[0])):
+    # a file does not depend on the order asked for, and short values come last, or they would shift long ones
+    for name, p in sorted(plans.items(), key=lambda item: (-item[1]["dtype"].itemsize, item[0])):
         shape = p["array"].shape[1:]
         big[name] = p["dtype"], (steps, *shape)
         small[f"{name}.count"] = DTYPES["I64"], shape
@@ -374,7 +374,7 @@ def build_pack(
     average: int = 1,
     mask: str = "ok",
     min_block: float = 0.5,
-    dtype: str | Mapping[str, str] = "<f4",
+    dtype: str | np.dtype | Mapping[str, str | np.dtype] = "<f4",
 ) -> Path:
     """Build, or complete, a pack and return its folder.
 
@@ -389,10 +389,12 @@ def build_pack(
         raise ValueError(f"average must be between 1 and every={every}, got {average}")
     if not variables or len(set(variables)) < len(variables):
         raise ValueError(f"name each variable once, and at least one: {list(variables)}")
-    dtypes = {v: dtype if isinstance(dtype, str) else dtype.get(v, "<f4") for v in variables}
+    named = isinstance(dtype, Mapping)
+    dtypes = {v: dtype.get(v, "<f4") if named else dtype for v in variables}
+    dtypes = {v: d.str if isinstance(d, np.dtype) else d for v, d in dtypes.items()}
     if not 0 <= min_block <= 1 or not {*dtypes.values()} <= {*KINDS}:
         raise ValueError(f"min_block must be a fraction and dtype one of {KINDS}, got {min_block} and {dtype!r}")
-    if not isinstance(dtype, str) and (unknown := dtype.keys() - dtypes.keys()):
+    if named and (unknown := dtype.keys() - dtypes.keys()):
         raise ValueError(f"dtype names variables that are not packed: {sorted(unknown)}")
     root = open_raw(raw)
     names = sorted(root.group_keys() if replicas is None else set(replicas))
@@ -425,6 +427,8 @@ def read_spec(pack: str | Path) -> dict:
     if not path.exists():
         raise FileNotFoundError(f"{path} does not exist: run build_pack")
     spec = json.loads(path.read_text())
+    if spec.get("format") == PACK_FORMAT and not isinstance(spec["dtype"], dict):  # the number was reset on 30/12/2026
+        raise ValueError(f"{path} is of an earlier format: build it again")
     if spec.get("format") != PACK_FORMAT:
         raise ValueError(f"{path} has format {spec.get('format')}, not {PACK_FORMAT}")
     return spec

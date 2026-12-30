@@ -1,17 +1,21 @@
-rms move per axis, in shortest box vectors; wrong moves in a million, found and expected; furthest_move
-  cube         0.08        0.0        0.0   0.45
-  cube         0.10        1.0        1.7   0.58
-  cube         0.12       86.5       92.6   0.69
-  cube         0.14     1117.0     1062.9   0.74
-  cube         0.16     5307.0     5206.8   0.80
-  cube         0.20    36721.5    34052.5   0.86
-  cube         0.25   130425.8   108998.9   0.86
-  cube         0.35   392252.0   262396.0   0.86
-  dodecahedron 0.08        0.0        0.0   0.46
-  dodecahedron 0.10        3.8        3.4   0.54
-  dodecahedron 0.12      181.0      184.4   0.62
-  dodecahedron 0.14     2017.2     2102.0   0.67
-  dodecahedron 0.16     9635.8    10038.7   0.70
-  dodecahedron 0.20    59986.0    58151.4   0.70
-  dodecahedron 0.25   187947.5   150929.3   0.70
-  dodecahedron 0.35   481364.5   260912.5   0.71
+rms move per axis, in shortest box vectors; wrong moves of 2000000, found and expected; furthest_move
+  cube                 0.08         0         0.0   0.45
+  cube                 0.10         2         4.8   0.55
+  cube                 0.12       201       216.7   0.73
+  cube                 0.14      2201      2295.5   0.73
+  cube                 0.16     10583     10911.6   0.77
+  cube                 0.20     73517     69302.4   0.84
+  cube                 0.25    261374    220167.9   0.86
+  cube                 0.35    785564    527253.4   0.86
+  dodecahedron         0.08         0         0.0   0.50
+  dodecahedron         0.10         9         9.5   0.55
+  dodecahedron         0.12       355       435.7   0.64
+  dodecahedron         0.14      4014      4511.2   0.68
+  dodecahedron         0.16     19075     20881.4   0.68
+  dodecahedron         0.20    119642    117609.3   0.70
+  dodecahedron         0.25    375704    303752.2   0.70
+  dodecahedron         0.35    962257    523699.9   0.70
+  in a membrane        0.15      3389      3584.9   0.69
+  in a pore            0.17      6690      6381.6   0.50
+  half of them bound   0.15      2471      2683.0   0.72
+  nine in ten bound    0.15       529       537.8   0.77

@@ -20,6 +20,7 @@ from itertools import pairwise
 
 import numpy as np
 import zarr
+from zarr.storage import LocalStore
 from zarr.storage import StoreLike
 
 from .rawstore import arrays
@@ -37,7 +38,7 @@ from .rawstore import shard_cuts
 from .windowpack import check
 from .windowpack import EXACT
 
-ALIKE = 1e-3  # of what a channel varies: how closely a block and its half must agree
+ALIKE = 1e-3  # of what a channel varies: how closely a block and its half alone must agree
 ROUNDING = 16  # units in the last place, on top
 OWN = {"complete", "arrays"}  # attributes that every replica gets for itself
 OF_THE_WHOLE = {"absent_rows"}  # attributes of a group that are false of a part of it
@@ -114,7 +115,7 @@ def cut(
         spans[name] = start, stop
 
     groups = {path_in(replica, g): g for g in members_of(replica) if isinstance(g, zarr.Group)}
-    name = replica.basename or str(replica.store).rstrip("/)>").rpartition("/")[2]  # a store of its own
+    name = name_of(replica)
     run = replica.attrs.get("cut_from", {}).get("run", name)
     origin = {"replica": name, "run": run, "fingerprint": fingerprint(replica)}
     step = {k: replica.attrs[k] for k in ("dt", "dt_unit")}
@@ -146,7 +147,7 @@ def families(root: zarr.Group) -> Callable[[str], str]:
     Pieces, and pieces of pieces, belong to the run that they were cut from, and so does the
     run itself.
     """
-    return {name: g.attrs.get("cut_from", {}).get("run", name) for name, g in root.groups()}.__getitem__
+    return {name: g.attrs.get("cut_from", {}).get("run", name) for name, g in open_raw(root).groups()}.__getitem__
 
 
 def path_in(replica: zarr.Group, node: zarr.Group | zarr.Array) -> str:
@@ -244,17 +245,15 @@ def derive(
     try:
         writer, seen = None, 0
         for blocks, whole in read_together(replica, inputs, steps):
-            seen, half, alone = seen + len(whole), len(whole) // 2, None
-            # before the function sees the block, and in copies: it may change its input, and reuse its output
-            if writer is None or seen == steps:
-                parts = [b[half:].copy() for b in blocks]
-                varies = max(float(spread_of(b).max()) for b in parts)
-                alone = np.array(function(*parts))
+            seen, half, probes = seen + len(whole), len(whole) // 2, None
+            if writer is None or seen == steps:  # before the function sees the block, which it may change
+                varies = max(float(spread_of(b).max()) for b in blocks)
+                probes = [np.array(function(*part)) for part in other_blocks(blocks, half)]  # it may reuse its output
             y = np.asarray(function(*blocks))
             if y.shape[:1] != whole.shape:
                 raise ValueError(f"{name}: the function returned shape {y.shape} for {len(whole)} steps")
-            if alone is not None:
-                check_steps_alone(name, alone, y[half:], varies)
+            if probes:
+                check_steps_alone(name, y, half, probes, varies)
             if writer is None:
                 same = y.shape[1:] == blocks[0].shape[1:]
                 names = dimensions or (replica[inputs[0]].metadata.dimension_names if same else None)
@@ -353,24 +352,59 @@ def spread_of(x: np.ndarray) -> np.ndarray:
     return np.abs(np.where(some, x - x.sum(0) / np.maximum(some.sum(0), 1), 0)).max(0, initial=0)
 
 
-def check_steps_alone(name: str, alone: np.ndarray, y: np.ndarray, varies: float) -> None:
+def other_blocks(blocks: Sequence[np.ndarray], half: int) -> Iterator[list[np.ndarray]]:
+    """Yield copies of a block to try a function on: its second half alone, then with other steps in either half."""
+    steps = np.arange(len(blocks[0]))
+    yield [b[half:].copy() for b in blocks]
+    for changed, taken in ((steps[:half], steps[half:]), (steps[half:], steps[:half])):
+        place = steps.copy()
+        if len(taken):
+            place[changed] = np.resize(taken[::-1], len(changed))
+        yield [b[place] for b in blocks]
+
+
+def agree(one: np.ndarray, other: np.ndarray, varies: float | None = None) -> bool:
+    """Tell whether two results for the same steps are the same but for rounding.
+
+    In blocks of one shape, a step is rounded alike whatever its neighbours hold: one unit in
+    the last place of the channel's largest number is ample. In blocks of two shapes a sum may
+    be taken in another order. Then `varies`, how far the inputs vary, tells how much sums that
+    cancel may differ, and a small part of what the channel varies is let through as well.
+    """
+    if one.shape != other.shape or other.dtype.kind not in "fc":
+        return np.array_equal(one, other)
+    some, eps = np.isfinite(other), np.finfo(other.dtype).eps
+    allowed = eps * np.abs(np.where(some, other, 0)).max(0, initial=0).astype("f8")
+    if varies is not None:
+        allowed = ROUNDING * (allowed + min(eps, np.finfo("f4").eps) * varies) + ALIKE * spread_of(other)
+    apart = np.abs(np.where(some, one, 0).astype(np.result_type(other, "f8")) - np.where(some, other, 0))
+    return np.array_equal(some, np.isfinite(one)) and bool((apart <= allowed).all())
+
+
+def check_steps_alone(name: str, y: np.ndarray, half: int, probes: Sequence[np.ndarray], varies: float) -> None:
     """Refuse a function whose steps depend on their neighbours: its result would depend on the blocks.
 
-    `alone` is the result for the second half of a block, and `y` that half of the result.
-    They may differ by a small part of what each channel varies, and by rounding. That goes
-    by the largest number in the channel and, for sums that cancel, by how much the inputs
-    vary. Their size would excuse too much: Unix time in FP32 is good to 128 s.
+    `y` is the result for a block, and `probes` are those for `other_blocks`. Other steps in
+    one half must leave the results for the other as they are, and so must their absence.
     """
-    if alone.shape != y.shape or y.dtype.kind not in "fc":
-        same = np.array_equal(alone, y)
-    else:
-        some, eps = np.isfinite(y), np.finfo(y.dtype).eps
-        largest = np.abs(np.where(some, y, 0)).max(0, initial=0).astype("f8")
-        apart = np.abs(np.where(some, alone, 0).astype(np.result_type(y, "f8")) - np.where(some, y, 0))
-        rounding = eps * largest + min(eps, np.finfo("f4").eps) * varies
-        same = np.array_equal(some, np.isfinite(alone)) and (apart <= ALIKE * spread_of(y) + ROUNDING * rounding).all()
-    if not same:
+    alone, early, late = probes
+    if not (
+        early.shape == late.shape == y.shape
+        and agree(early[half:], y[half:])
+        and agree(late[:half], y[:half])
+        and agree(alone, y[half:], varies)
+    ):
         raise ValueError(
             f"{name}: steps depend on their neighbours, so the result would depend on how it is read. "
             "Or it rounds coarsely, as a sum of very many numbers does: compute it in FP64"
         )
+
+
+def name_of(replica: zarr.Group) -> str:
+    """Return the name of a replica, also if it was opened as a store of its own."""
+    if replica.basename:
+        return replica.basename
+    store = replica.store
+    if isinstance(store, LocalStore):
+        return store.root.resolve().name
+    return str(getattr(store, "path", store)).rstrip("/").rpartition("/")[2].removesuffix(".zip")
