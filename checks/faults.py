@@ -110,8 +110,8 @@ FAULTS = [
     ),
     (
         "windowpack.py",
-        "    text = json.dumps([PACK_FORMAT, inputs, rest], sort_keys=True)\n",
-        "    text = json.dumps([0, inputs, rest], sort_keys=True)\n",
+        "json.dumps([PACK_FORMAT, inputs, spec[",
+        "json.dumps([0, inputs, spec[",
         "key misses the format",
     ),
     (
@@ -613,8 +613,8 @@ FAULTS = [
     ),
     (
         "windowpack.py",
-        "for name, p in sorted(plans.items()):",
-        "for name, p in plans.items():",
+        'sorted(plans.items(), key=lambda item: (item[1]["dtype"] == np.uint8, item[0]))',
+        "plans.items()",
         "packs: file depends on the order",
     ),
     (
@@ -633,7 +633,7 @@ FAULTS = [
     ("windowpack.py", "sum(width.values()) - 1e-9)", "sum(width.values()))", "windows: fraction rounded up"),
     (
         "windowpack.py",
-        "    if not 0 <= min_block <= 1 or dtype not in KINDS:\n",
+        "    if not 0 <= min_block <= 1 or not {*dtypes.values()} <= {*KINDS}:\n",
         "    if False:\n",
         "packs: options unchecked",
     ),
@@ -676,8 +676,8 @@ FAULTS = [
     ("trajectory.py", "before @ same_lattice(former, box)", "before", "trajectory: deformed box"),
     (
         "trajectory.py",
-        "    shifts, furthest = nearest_images(mean / np.bincount(molecule)[:, None], box)\n    return shifts[molecule], furthest\n",
-        "    shifts, furthest = nearest_images(whole - before, box)\n    return shifts, furthest\n",
+        "    mean /= np.bincount(molecule)[:, None]\n    shifts, furthest = nearest_images(mean, box)\n    return shifts[molecule], furthest, np.square((mean - shifts) @ box).sum(1)\n",
+        "    shifts, furthest = nearest_images(whole - before, box)\n    return shifts, furthest, np.zeros(molecule.max() + 1)\n",
         "trajectory: atoms choose for themselves",
     ),
     (
@@ -885,8 +885,8 @@ FAULTS = [
     ),
     (
         "rawstore.py",
-        "    return zarr.open_group(raw, mode=mode, use_consolidated=False)\n",
-        "    return zarr.open_group(raw, mode=mode)\n",
+        "        root = zarr.open_group(raw, mode=mode, use_consolidated=False)\n",
+        "        root = zarr.open_group(raw, mode=mode)\n",
         "store: consolidated metadata believed",
     ),
     ("rawstore.py", 'raw.rglob("*", recurse_symlinks=True)', 'raw.rglob("*")', "archive: links not followed"),
@@ -1069,6 +1069,88 @@ FAULTS = [
         "    told = [t0, np.rint(start / lap) * lap]\n",
         "trajectory: laps beside a start",
     ),
+    (
+        "windowpack.py",
+        "        if array.dtype not in (np.uint8, bool):\n",
+        "        if False:\n",
+        "bytes: floats cut to bytes",
+    ),
+    (
+        "windowpack.py",
+        '        if window > 1 and rule.get("reduce") != "last":\n',
+        "        if False:\n",
+        "bytes: mean cut to bytes",
+    ),
+    (
+        "windowpack.py",
+        "        if (rows.any(1) != rows.all(1)).any():\n",
+        "        if False:\n",
+        "bytes: frame with a hole passes",
+    ),
+    ("windowpack.py", '        + [p["dtype"].str]\n', "", "key misses the dtype"),
+    (
+        "windowpack.py",
+        '(item[1]["dtype"] == np.uint8, item[0])',
+        '(item[1]["dtype"] != np.uint8, item[0])',
+        "bytes: floats behind them are out of line",
+    ),
+    (
+        "windowpack.py",
+        '    return tensors[f"{name}.n_ok"][steps] > 0\n',
+        '    return tensors[f"{name}.n_ok"][steps] >= 0\n',
+        "bytes: dropped frames unmarked",
+    ),
+    (
+        "windowpack.py",
+        "if known else np.ones(t.shape, bool)",
+        "if known else np.zeros(t.shape, bool)",
+        "bytes: replica without a mask all missing",
+    ),
+    (
+        "windowpack.py",
+        "told = {v: np.zeros(a.shape, bool)",
+        "told = {v: np.ones(a.shape, bool)",
+        "bytes: padding taken for readings",
+    ),
+    (
+        "windowpack.py",
+        'a.fill(np.nan if a.dtype.kind == "f" else 0)',
+        'a.fill(np.nan if a.dtype.kind == "f" else 1)',
+        "bytes: padding is not 0",
+    ),
+    (
+        "windowpack.py",
+        "out = (y if whole else np.where(ok, y, y.dtype.type(0))).astype(dtype)",
+        "out = y.astype(dtype)",
+        "packs: hidden values shown",
+    ),
+    (
+        "windowpack.py",
+        "(unknown := dtype.keys() - dtypes.keys())",
+        "(unknown := set())",
+        "packs: misspelt variable in dtype",
+    ),
+    (
+        "windowpack.py",
+        "            moments.add_block(y, there)\n",
+        "            moments.add_block(y, np.ones(y.shape, bool))\n",
+        "statistics: gaps counted",
+    ),
+    ("windowpack.py", "y, enough = x[:, -1], enough & w[:, -1]", "y = x[:, -1]", "last: missing reading passes"),
+    ("rawstore.py", "        root.store.fs.invalidate_cache()\n", "        pass\n", "S3: listings remembered"),
+    (
+        "trajectory.py",
+        "    kind = np.unique(sizes, return_inverse=True)[1]\n",
+        "    kind = np.zeros(len(sizes), int)\n",
+        "expected moves: all sizes together",
+    ),
+    (
+        "trajectory.py",
+        "np.bincount(kind, squares) / (3 * moves)",
+        "np.bincount(kind, squares) / moves",
+        "expected moves: spread of three axes taken for one",
+    ),
+    ("trajectory.py", "        if wrong >= 1:\n", "        if False:\n", "expected moves: no warning"),
 ]
 
 
@@ -1083,7 +1165,7 @@ def outcome(fault):
         return f"  ERROR   {label}: {error}"
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "copy"
-        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".*", "__pycache__", "reviews"))  # some MiB
         (copy / SOURCE.relative_to(ROOT) / file).write_text(text.replace(old, new))
         env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
         env["PATH"] = tmp  # the tests must do without GROMACS and PLUMED
