@@ -1172,7 +1172,7 @@ def outcome(fault):
         own = f"tests/test_{file}"  # the likeliest to notice go first
         tests = sorted((copy / "tests").glob("test_*.py"), key=lambda path: (not own.endswith(path.name), path))
         run = subprocess.run(
-            [sys.executable, "-m", "pytest", "-x", "-p", "no:cacheprovider", *tests],
+            [sys.executable, "-m", "pytest", "-x", "-p", "no:cacheprovider", f"--basetemp={tmp}/pytest", *tests],
             cwd=copy,
             env=env | {"PYTHONDONTWRITEBYTECODE": "1"},
             capture_output=True,
