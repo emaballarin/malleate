@@ -222,8 +222,9 @@ def derive(
     """Add a variable computed from others on the same clock, and return it.
 
     `function` gets one array per input, time first, and returns one with as many steps.
-    It sees a block of steps at a time, so each step may depend on that step only; the
-    first and the last block are checked for it. Its result is stored in the dtype it has.
+    It sees a block of steps at a time, so each step may depend on that step only. The
+    first and the last block are checked for it, which finds most functions that mix steps,
+    but not one whose mixing has no effect there. Its result is stored in the dtype it has.
     Units, `reduce` and the like go in `attributes`, and what it was computed from is noted.
 
     Missing readings reach `function` as NaN. In floating-point results, NaN marks a gap,

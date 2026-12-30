@@ -386,7 +386,7 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 | Pack built by older code | Old values reused | `PACK_FORMAT` in the key, and a test that fails if the bytes of three sample packs change. It misses what only changes the last digits of a mean |
 | Averaged data with a prediction loss | A biased operator | None in the code: section 4 |
 | Averaged wrapped coordinate | 2.598 instead of 0.098, box length 10 | `reduce="circular"` with its `range` |
-| MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory` follows it; `expected_wrong_moves` tells how many may be wrong |
+| MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory` follows it; `expected_wrong_moves` tells how many are wrong at least |
 | Nearest image by rounding, in a skewed box | A step of 1.80 nm stored as 3.94 | The image nearest in distance, for whole molecules |
 | Views of a simulator's state | Every row holds the last state | `Recorder` copies |
 | Restarted simulation | One or more time steps twice | `read_colvar` keeps the later ones; other repeats are refused |

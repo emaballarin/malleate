@@ -223,9 +223,10 @@ def expected_wrong_moves(
     `moves` sums the `count` moves of each molecule, `outer` their products with themselves,
     axis by axis, and `sizes` tells its number of atoms. A molecule whose moves have the mean
     m and the spread s along the way to a neighbouring image at distance d ends beyond the
-    plane half way there in Q((d / 2 - m) / s) of them, if they are random. Molecules of one
-    size are taken for one kind, and in long runs each also by itself, since some may be
-    bound: the larger number counts.
+    plane half way there in Q((d / 2 - m) / s) of them, if they are normally distributed.
+    Those of real molecules have fatter tails, so the number is a lower bound, and it misses
+    molecules that are bound for a part of the time. Molecules of one size are taken for one
+    kind, and in long runs each also by itself, since some may be bound: the larger counts.
     """
     kind = np.unique(sizes, return_inverse=True)[1]
     kinds = np.zeros((kind.max() + 1, 3)), np.zeros((kind.max() + 1, 3, 3))
