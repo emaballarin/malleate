@@ -19,13 +19,13 @@ FAULTS = [
         "windowpack.py",
         '    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".partial")\n',
         '    name = str(path) + ".partial"\n    fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_TRUNC)\n',
-        "review 1: shared temporary name",
+        "basics: shared temporary name",
     ),
     (
         "windowpack.py",
         '    facts = path.with_suffix(".json")\n    if not path.exists():\n',
         '    facts = path.with_suffix(".json")\n    if not (path.exists() and facts.exists()):\n        path.unlink(missing_ok=True)\n',
-        "review 1: finished file replaced",
+        "basics: finished file replaced",
     ),
     (
         "windowpack.py",
@@ -33,54 +33,54 @@ FAULTS = [
         "            f.write(np.ascontiguousarray(y)) if lo else None\n",
         "first block not written",
     ),
-    ("rawstore.py", "    if digest.hexdigest() != seal_of(array):\n", "    if False:\n", "review 4: seal not compared"),
+    ("rawstore.py", "    if digest.hexdigest() != seal_of(array):\n", "    if False:\n", "basics: seal not compared"),
     (
         "rawstore.py",
         '    return array.with_config({"read_missing_chunks": False})\n',
         "    return array\n",
-        "review 4: missing chunk read as fill",
+        "basics: missing chunk read as fill",
     ),
     (
         "windowpack.py",
         '        return hashlib.file_digest(f, "sha256").hexdigest()\n',
         "        return str(os.path.getsize(path))\n",
-        "review 5: digest ignores contents",
+        "basics: digest ignores contents",
     ),
     (
         "rawstore.py",
         "    if not (np.isfinite(dt) and dt > 0 and dt_unit):\n",
         "    if False:\n",
-        "review 6: dt unchecked",
+        "basics: dt unchecked",
     ),
     (
         "windowpack.py",
         '            if e["dt_unit"] != self.dt_unit or not same:\n',
         "            if not same:\n",
-        "review 7: units ignored",
+        "basics: units ignored",
     ),
     (
         "windowpack.py",
         "        out = np.where(out >= hi, lo, out)\n",
         "        pass\n",
-        "review 8: upper end reachable",
+        "basics: upper end reachable",
     ),
     (
         "windowpack.py",
         "        y = lo + np.mod(np.arctan2(s, c) / scale, hi - lo)\n",
         "        y = np.mod(np.arctan2(s, c) / scale, hi - lo)\n",
-        "review 8: range ignored",
+        "basics: range ignored",
     ),
     (
         "windowpack.py",
         "    if not np.isfinite(out).all():  # readings",
         "    if False:  # readings",
-        "review 9: overflow passes",
+        "basics: overflow passes",
     ),
     (
         "windowpack.py",
         '    if x.dtype.kind in "iu" and (x.max() > limit or x.min() < -limit):\n',
         "    if False:\n",
-        "review 9: integers rounded",
+        "basics: integers rounded",
     ),
     (
         "windowpack.py",
@@ -1210,7 +1210,7 @@ def outcome(fault):
         return f"  ERROR   {label}: {error}"
     with tempfile.TemporaryDirectory() as tmp:
         copy = Path(tmp) / "copy"
-        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".*", "__pycache__", "reviews"))  # some MiB
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".*", "__pycache__", "scratchpad"))  # some MiB
         (copy / SOURCE.relative_to(ROOT) / file).write_text(text.replace(old, new))
         env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
         env["PATH"] = tmp  # the tests must do without GROMACS and PLUMED

@@ -226,7 +226,6 @@ __marimo__/
 .env.local
 .idea/
 src/malleate/_version.py
-#NOTES.md
 scratchpad/
 
 # Written by MDAnalysis beside every trajectory it opens

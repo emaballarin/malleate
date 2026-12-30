@@ -1,5 +1,5 @@
-# Kept as they were received, run or recorded: evidence, not code
-exclude: ^(HANDOVER\.md$|reviews/|reference/|checks/results/)
+# Recordings and output of measurements stay as they were written
+exclude: ^(reference/|checks/results/)
 repos:
     - repo: https://github.com/pre-commit/pre-commit-hooks
       rev: v6.0.0

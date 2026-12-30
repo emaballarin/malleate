@@ -7,7 +7,7 @@ preview = true
 respect-gitignore = false
 target-version = "py314"
 
-extend-exclude = ["src/malleate/_version.py", "reviews", "HANDOVER.md"]
+extend-exclude = ["src/malleate/_version.py", "scratchpad"]
 
 [analyze]
     preview = true

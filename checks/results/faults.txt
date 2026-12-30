@@ -1,16 +1,16 @@
-276 faults, each in a fresh copy: 274 in one run on the commit "617 tests; the temporary environment is gone", 30/12/2026 03:39; the two marked * were missed there, and caught on the commit after it, once their tests were sharpened
-  caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
-  caught  review 1: finished file replaced: test_first_finished_file_wins
+276 faults, each in a fresh copy: 274 in one run on the commit "617 tests", 30/12/2026 03:39; the two marked * were missed there, and caught on the commit after it, once their tests were sharpened
+  caught  basics: shared temporary name: test_concurrent_builds_do_not_interfere[False]
+  caught  basics: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
-  caught  review 4: seal not compared: test_bad_exports_leave_no_file
-  caught  review 4: missing chunk read as fill: test_round_trip_and_damage[f2]
-  caught  review 5: digest ignores contents: test_damaged_pack_is_found
-  caught  review 6: dt unchecked: test_replica_is_all_or_nothing
-  caught  review 7: units ignored: test_time_steps_must_agree
-  caught  review 8: upper end reachable: test_circular_mean_never_reaches_the_upper_end
-  caught  review 8: range ignored: test_averaging_rules
-  caught  review 9: overflow passes: test_lossy_casts_are_refused
-  caught  review 9: integers rounded: test_lossy_casts_are_refused
+  caught  basics: seal not compared: test_bad_exports_leave_no_file
+  caught  basics: missing chunk read as fill: test_round_trip_and_damage[f2]
+  caught  basics: digest ignores contents: test_damaged_pack_is_found
+  caught  basics: dt unchecked: test_replica_is_all_or_nothing
+  caught  basics: units ignored: test_time_steps_must_agree
+  caught  basics: upper end reachable: test_circular_mean_never_reaches_the_upper_end
+  caught  basics: range ignored: test_averaging_rules
+  caught  basics: overflow passes: test_lossy_casts_are_refused
+  caught  basics: integers rounded: test_lossy_casts_are_refused
   caught  moments: merge term dropped: test_statistics_match_the_data[1-step-False]
   caught  moments: count not merged: test_statistics_match_the_data[1-step-False]
   caught  averaging across a slower clock: test_averages_must_suit_every_clock

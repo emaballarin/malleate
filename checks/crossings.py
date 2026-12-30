@@ -1,6 +1,6 @@
 """What becomes of positions when a molecule goes more than half a box between two frames.
 
-Run: `python checks/jumps.py --gmx gmx --seed 1`. GROMACS runs a gas, and the water of
+Run: `python checks/crossings.py --gmx gmx --seed 1`. GROMACS runs a gas, and the water of
 `reference/`, and saves them often enough to know every path. How many moves over a longer
 time leave the nearest image is then counted, and compared with what `trajectory` expects.
 The file of the gas is also thinned, and read by `trajectory_to_raw` and by GROMACS's own

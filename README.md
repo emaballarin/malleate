@@ -24,7 +24,7 @@ batch = Windows(pack, ["early"], n=3, lag=10)[[0, 7, 42]]  # .x, .ok, .replica, 
 | `SIMULATION.md` | GROMACS and PLUMED files: what each is for, and how it enters and leaves |
 | `SENSORS.md` | Robot and sensor recordings: LeRobot, xarray and HDF5 |
 | `ENVIRONMENT.md` | What to install, and the versions tested |
-| `NOTES.md`, `HANDOVER.md` | The log since 29/12/2026, and the hand-over it started from |
+| `PROJECT.md` | For work on the package: layout, commands, contracts to keep |
 
 | Module of `malleate` | What it does |
 |---|---|
@@ -299,7 +299,7 @@ Scalar case, with $k = 100$ steps equal to one correlation time (true value 0.36
 | Noisy | Estimate an operator | Centre the data, `average=every`, then $C_2 C_1^{-1}$ on triplets |
 | Noisy | Train with a prediction or rollout loss | A short average, `average` well below `every` |
 
-- **Centring matters** for $C_2 C_1^{-1}$: with a mean of 5 standard deviations left in, its error was 114%, against 1.6% (`reviews/2026-12-29_ad9/core.txt`, 19).
+- **Centring matters** for $C_2 C_1^{-1}$: with a mean of 5 standard deviations left in, its error was 113%, against 1.8% (`checks/results/centring.txt`).
 - **Length of a short average.** It trades the bias of averaging, about $m/3\tau$, against the shrinkage from noise, about $r/m$, where $\tau$ is the correlation time in steps and $r$ the noise-to-signal variance ratio. They cancel near $m = \sqrt{3 r \tau}$, within 1.1 steps of the measured crossing in all 8 noisy rows of `checks/results/averaging.txt`. That is a cancellation for one time scale, not a correction: with several, sweep `average`.
 - **As a training loss**, $\lVert \hat C_2 - F \hat C_1 \rVert^2$ on one mini-batch is itself biased. In a 2-D system its error was 6.4% at batch 16 and 1.0% at batch 256. Multiplying the residuals of two half-batches instead gave 0.9% at both.
 - **Non-linear encoders:** the encoding of an average is not the average of encodings, so none of this carries over to averaged inputs. Untested here.
@@ -425,6 +425,8 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 | Rows that a recorder left out | A step of the wrong length | They become gaps, placed by their time stamps |
 | Gap marker of a weather file, such as 99 | A plausible value | CF rules in `cf`. An undeclared marker is not caught, except netCDF's own in 4 and 8 bytes |
 | Part of an HDF5 array never written | Zeros | Refused by `hdf5` if whole chunks are absent. Rows that a killed run left in space set aside cannot be told from zeros: a warning, if every array ends so |
+| PLUMED input with `UNITS TIME=ns`, imported without `time_unit` | Rows fall on steps, 1000 times too early | `every · dt` of the group must equal `STRIDE` times the MD step |
+| Run saved every few steps, with the simulator's own step as `dt` | Every rate wrong by that factor | `dt` is the time step times the steps per row. Pass `time=` if the file has it |
 | FP32 before differencing | 1.6% error on steps of 1e-4 around 50 | Difference in FP64, then cast |
 
 ## 8. Decisions
@@ -450,7 +452,7 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 
 ## 9. Open issues
 
-Closed: AD-2, AD-3, AD-4, AD-6, AD-8, AD-10, AD-13, AD-15, for which `HANDOVER.md` says how; AD-1 and AD-9, in `NOTES.md`.
+Numbers that are missing are closed.
 
 | ID | Issue |
 |---|---|
@@ -468,7 +470,10 @@ python -m pytest
 for c in averaging colvar_speed integrity jumps layouts samples sealing xtc_sizes
     python checks/$c.py > checks/results/$c.txt
 end
-python checks/lattice.py --seed 1 > checks/results/lattice.txt
+for c in centring images lattice wandering
+    python checks/$c.py --seed 1 > checks/results/$c.txt
+end
+python checks/crossings.py --gmx gmx --seed 1 > checks/results/crossings.txt
 ```
 
 Two checks need the network: `checks/lerobot_sample.py`, and `checks/sensors.py`, which lists what to download. `checks/results/time_batches.txt` holds the timings of evicted data, from `malleate time packs/HASH --seed 1`. `python checks/faults.py` injects faults into the modules and reports which the tests catch.

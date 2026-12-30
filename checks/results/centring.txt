@@ -1,0 +1,2 @@
+500 replicas of 22000 steps, averaged over 40, with a mean of 5 standard deviations
+  relative error of C2 C1^-1: 112.6% as they are, 1.8% centred
