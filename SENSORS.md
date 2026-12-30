@@ -1,6 +1,6 @@
 # Sensor recordings and saved robot runs: LeRobot, xarray and HDF5
 
-29/12/2026. How recordings enter the array-data formats of `README.md`. The importers were compared with what LeRobot 0.7.1 and xarray 2026.12.0 read from the same files, with a run of MuJoCo 4.2.0, and with public recordings (`checks/results/sensors.txt`, `lerobot_sample.txt`).
+30/12/2026. How recordings enter the array-data formats of `README.md`. The importers were compared with what LeRobot 0.7.1 and xarray 2026.12.0 read from the same files, with a run of MuJoCo 4.2.0, and with public recordings (`checks/results/sensors.txt`, `lerobot_sample.txt`).
 
 **In one line:** three ways in, and no exporter, because xarray opens a raw store as it is.
 
@@ -70,7 +70,7 @@ with new_replica("raw.zarr", "buoy", dt=600, dt_unit="s", t0=start_of(buoy)) as 
     xarray_to_raw(buoy, replica, group="weather")
 ```
 
-- **Open with `decode_cf=False`.** Values then keep their recorded dtype, and the importer applies the CF rules itself. A decoded `Dataset` works too, but its integers have already become floats, FP32 times their rounding, and gap markers that xarray missed are readings by then.
+- **Open with `decode_cf=False`.** Values then keep their recorded dtype, and the importer applies the CF rules itself. A decoded `Dataset` works too, but some of what the file said is gone by then: integers are floats, times in FP32 no longer show how coarse they were, and gap markers that xarray missed are readings.
 - **Select, rename and annotate in xarray first.** Everything in the `Dataset` that depends on time is imported. There is no second syntax for choosing.
 - **One station per replica:** import `data.isel(station=i)` for each. Importing them together makes the station a channel, and a split by replica can then no longer separate stations.
 
@@ -132,6 +132,7 @@ with h5py.File("hopper.hdf5") as f:  # D4RL: episodes joined, 4 steps of 2 ms pe
 - **Never written is not zero.** HDF5 reads parts of an array that nobody wrote, or whose source file is gone, as zeros. Chunks that were never begun are refused, and so are virtual and external arrays. Passing their fill value as `missing=` lets them in. For a virtual array this covers files that are gone, but not parts that nobody wrote in the files it joins: import those files one by one if that matters.
 - **A run killed halfway** is caught only so far. In a contiguous array, h5py's default, and within a chunk, the space is set aside at once, and the rows that are missing cannot be told from zeros. If every array of an import ends in the fill value, a warning says so. Look at the last rows.
 - **`missing=`** names the value that marks a gap, `np.nan` included. It is compared as the dtype of each array holds it. In an array that cannot hold it, such as integers for NaN, and in booleans, it marks nothing. If no array can hold it, it is refused.
+- **Images** in `uint8` come in as they are, `(time, height, width, colour)` for example. Keep them in bytes when packing: `dtype` in section 3 of `README.md`.
 - **Keep the model.** The MJCF file, or the text that robomimic stores in `model_file`, belongs in `inputs`: `write_file(inputs, "model.xml")` or `write_bytes(inputs, "model.xml", text.encode())`.
 - **Not covered:** arrays with time last, as MATLAB writes them. Transpose them first.
 

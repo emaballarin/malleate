@@ -41,7 +41,7 @@ batch = Windows(pack, ["early"], n=3, lag=10)[[0, 7, 42]]  # .x, .ok, .replica, 
 
 The core (`import malleate`) needs NumPy, Zarr, `numcodecs[pcodec]` and `msgspec`. Each converter brings its own dependency, as an extra: `malleate[simulation]`, `[openmm]`, `[recordings]`, `[s3]`, `[train]`, or `[all]`. From the shell: `malleate show`, `verify`, `archive`, `trajectory` and `time`; without installing, `python -m malleate` with `src` on the path.
 
-`tests/` holds 546 tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
+`tests/` holds 572 tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
 
 ## 1. Which format
 
@@ -326,7 +326,7 @@ Sandbox with 2 cores and 15 GiB of RAM; versions are in `checks/results/versions
 | Cached | 0.31 to 0.33 ms | 0 |
 | Cached, `prefetch=True` | 0.72 to 0.75 ms | 0 |
 
-These are not true cold reads: the host behind a virtual disk keeps its own cache. In format 1's timings, two evicted runs after a pause took 760 and 864 ms, about 1 ms per row. A physical disk does not do that. The same pack on the NVMe of a laptop in use, 5 runs each (`checks/results/time_batches_nvme.txt`):
+These are not true cold reads: the host behind a virtual disk keeps its own cache. In an earlier round of timings, two evicted runs after a pause took 760 and 864 ms, about 1 ms per row. A physical disk does not do that. The same pack on the NVMe of a laptop in use, 5 runs each (`checks/results/time_batches_nvme.txt`):
 
 | State | Time per batch | Read from disk per batch |
 |---|---|---|
@@ -386,7 +386,7 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 | Pack built by older code | Old values reused | `PACK_FORMAT` in the key, and a test that fails if the bytes of three sample packs change. It misses what only changes the last digits of a mean |
 | Averaged data with a prediction loss | A biased operator | None in the code: section 4 |
 | Averaged wrapped coordinate | 2.598 instead of 0.098, box length 10 | `reduce="circular"` with its `range` |
-| MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory` follows it; `furthest_move` shows how safely |
+| MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory` follows it; `expected_wrong_moves` tells how many may be wrong |
 | Nearest image by rounding, in a skewed box | A step of 1.80 nm stored as 3.94 | The image nearest in distance, for whole molecules |
 | Views of a simulator's state | Every row holds the last state | `Recorder` copies |
 | Restarted simulation | One or more time steps twice | `read_colvar` keeps the later ones; other repeats are refused |
@@ -427,7 +427,7 @@ Closed: AD-2, AD-3, AD-4, AD-6, AD-8, AD-10, AD-13, AD-15, for which `HANDOVER.m
 | AD-5 | Chains keep the arrangement of a trajectory's first frame, which may put them in different periodic images. Overall rotation stays, on purpose. Positions get no `reduce`, so averaging them is refused |
 | AD-7 | XTC sizes come from 10 frames, 100 ps apart. Check with `python checks/xtc_sizes.py run.tpr run.xtc` |
 | AD-11 | S3 was tested against a local emulator only, not a real bucket |
-| AD-12 | Seals do not cover attributes. A changed `units` goes unnoticed; a changed `every` or `offset` gives a new pack, and so does a changed `reduce` or `range` when averaging. The view given by `derived_from` and `cut_from` is a note, not a proof |
+| AD-12 | Seals do not cover attributes. A changed `units` goes unnoticed; a changed `every` or `offset` gives a new pack, and so does a changed `reduce` or `range` when averaging. What `derived_from` and `cut_from` say is a note, not a proof |
 | AD-14 | At constant pressure, atoms many boxes from where they started inherit the fluctuation of the box. Raw keeps what is needed to correct it, and nothing does so yet |
 | AD-16 | Raw needs about 12 files per episode of a robot dataset. `archive` makes one file of a finished store. Packs still take two files per replica |
 
