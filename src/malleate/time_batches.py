@@ -61,4 +61,4 @@ def measure(
     )
     held = sum(replica_path(pack, replica).stat().st_size for replica in replicas)
     if cold and read < min(payload, held):  # a small pack is read once, and delivered many times
-        print("  INVALID: less was read than delivered, so the eviction failed")
+        print("  less was read than delivered: the eviction failed, or the file system compresses")

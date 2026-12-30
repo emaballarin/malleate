@@ -1,6 +1,6 @@
 # Making and reshaping datasets: record, cut, derive, copy, split
 
-29/12/2026. What happens to a dataset between its source and its packs. `README.md` defines the stores and packs used here, `SIMULATION.md` and `SENSORS.md` the files that come in.
+30/12/2026. What happens to a dataset between its source and its packs. `README.md` defines the stores and packs used here, `SIMULATION.md` and `SENSORS.md` the files that come in.
 
 **In one line:** record or import a run into a replica, derive what the model needs, cut the run into pieces, split the pieces, pack.
 
@@ -197,6 +197,21 @@ index = rng.integers(len(fine), size=32)
 window = fine[index]
 states = window.x["signals/qpos"][:, ::skip]  # (32, 3, 1)
 actions = window.x["signals/action"].reshape(32, history, -1)  # (32, 3, 5)
+```
+
+**Images** stay in bytes if the pack is told so:
+
+```python
+with new_replica("film.zarr", "clip", dt=100, dt_unit="ms") as replica:
+    with Recorder(replica, "camera") as log:
+        for _ in range(50):
+            log.add(rgb=rng.integers(0, 256, (24, 24, 3), dtype="u1"), state=rng.normal(size=2))
+
+film = build_pack("film.zarr", "packs", ["camera/rgb", "camera/state"], dtype={"camera/rgb": "|u1"})
+frames = Windows(film, ["clip"], n=4, lag=1)[np.arange(8)].x["camera/rgb"]  # (8, 4, 24, 24, 3), uint8
+pixel_mean, pixel_std = statistics(film, ["clip"])["camera/rgb"]  # (24, 24, 3)
+colour_mean = pixel_mean.mean((0, 1))
+colour_std = np.sqrt((pixel_std**2 + (pixel_mean - colour_mean) ** 2).mean((0, 1)))
 ```
 
 **Small enough for the GPU:** `train[np.arange(len(train))]` returns every window at once.

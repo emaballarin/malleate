@@ -18,6 +18,7 @@ import operator
 import os
 import tempfile
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import suppress
 from functools import cached_property
@@ -36,12 +37,12 @@ from .rawstore import read_blocks
 from .rawstore import seal_of
 from .rawstore import write_array
 
-PACK_FORMAT = 3  # raise it whenever the same inputs would give different files
+PACK_FORMAT = 1  # raise it, once packs are in use, if the same inputs would give different files
 EXACT = 2**53  # integers beyond it do not fit in FP64
-KINDS = "<f4", "<f8"
+KINDS = "<f4", "<f8", "|u1"
 MOMENTS = ".count", ".mean", ".m2", ".n_ok", ".shortest_resultant"  # endings of what is stored beside a variable
 BLOCK = 32 << 20  # bytes of raw data handled at once; it affects rounding of moments
-DTYPES = {"F32": np.dtype("<f4"), "F64": np.dtype("<f8"), "I64": np.dtype("<i8")}
+DTYPES = {"F32": np.dtype("<f4"), "F64": np.dtype("<f8"), "I64": np.dtype("<i8"), "U8": np.dtype("|u1")}
 CODES = {dtype: code for code, dtype in DTYPES.items()}
 
 
@@ -142,6 +143,14 @@ def plan_variable(replica: zarr.Group, name: str, spec: dict) -> dict:
         raise ValueError(f"{wrong} do not match {array.path} of shape {array.shape}")
     window = max(1, average // e)
     rule = {k: array.attrs[k] for k in ("reduce", "range") if k in array.attrs}
+    dtype = np.dtype(spec["dtype"][name])
+    if dtype == np.uint8:
+        if array.dtype not in (np.uint8, bool):
+            raise ValueError(f"{array.path} is {array.dtype}, and only uint8 and booleans fit into bytes")
+        if window > 1 and rule.get("reduce") != "last":
+            raise ValueError(
+                f"{array.path}: a mean does not fit into bytes: pack it as '<f4', or declare reduce='last'"
+            )
     return {
         "array": array,
         "masks": masks,
@@ -150,6 +159,7 @@ def plan_variable(replica: zarr.Group, name: str, spec: dict) -> dict:
         "size": every // e,
         "window": window,
         "rule": rule if window > 1 else {},
+        "dtype": dtype,
     }
 
 
@@ -158,10 +168,10 @@ def file_key(plans: dict[str, dict], spec: dict) -> str:
     inputs = {
         name: [seal_of(p["array"]), [seal_of(m) for m in p["masks"]]]
         + [p[k] for k in ("begin", "size", "window", "rule")]
+        + [p["dtype"].str]
         for name, p in plans.items()
     }
-    rest = {k: spec[k] for k in ("min_block", "dtype")}
-    text = json.dumps([PACK_FORMAT, inputs, rest], sort_keys=True)
+    text = json.dumps([PACK_FORMAT, inputs, spec["min_block"]], sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -191,14 +201,15 @@ def check(
     return None if ok is None else np.broadcast_to(ok, x.shape)
 
 
-def reduce_blocks(x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: float) -> tuple[np.ndarray, float]:
-    """Average axis 1; blocks with too few readings become NaN.
+def reduce_blocks(
+    x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: float
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Average axis 1; return the results, and which blocks had enough readings for one.
 
     Also return the shortest resultant of a circular average: near 0, the angles in some
     block cancel and its mean direction is arbitrary.
     """
     how, shortest = rule.get("reduce"), 1.0
-    x = x.astype(np.float64)
     w = np.ones(x.shape, bool) if ok is None else ok
     count = w.sum(1)
     enough = count >= max(1, math.ceil(min_block * x.shape[1] - 1e-9))
@@ -208,7 +219,7 @@ def reduce_blocks(x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: f
         return np.where(w, v, 0.0).sum(1) / np.maximum(count, 1)
 
     if how == "mean":
-        y = mean(x)
+        y = mean(x.astype(np.float64))
     elif how == "circular":
         lo, hi = (np.asarray(v, np.float64) for v in rule["range"])
         scale = 2 * np.pi / (hi - lo)
@@ -216,21 +227,33 @@ def reduce_blocks(x: np.ndarray, ok: np.ndarray | None, rule: dict, min_block: f
         y = lo + np.mod(np.arctan2(s, c) / scale, hi - lo)
         shortest = float(np.hypot(s, c).min(where=enough, initial=1.0))
     elif how == "last":
-        y = np.where(w[:, -1], x[:, -1], np.nan)
+        y, enough = x[:, -1], enough & w[:, -1]
     else:
         raise ValueError(f"cannot average a variable whose `reduce` attribute is {how!r}")
-    return np.where(enough, y, np.nan), shortest
+    return y, enough, shortest
 
 
-def cast(y: np.ndarray, dtype: np.dtype, rule: dict, path: str) -> np.ndarray:
-    """Convert to the pack's dtype, refusing overflow and staying inside the range."""
+def cast(y: np.ndarray, ok: np.ndarray, dtype: np.dtype, rule: dict, path: str) -> np.ndarray:
+    """Convert to the pack's dtype, refusing overflow and staying inside the range.
+
+    What is missing becomes NaN, or 0 in bytes, where only a whole step may be missing: the
+    count of its channels then tells.
+    """
+    whole = ok.all()
     with np.errstate(over="ignore"):
-        out = y.astype(dtype)
+        out = (y if whole else np.where(ok, y, y.dtype.type(0))).astype(dtype)
+    if dtype == np.uint8:
+        rows = ok.reshape(len(ok), -1)
+        if (rows.any(1) != rows.all(1)).any():
+            raise ValueError(f"{path}: steps are partly missing, which bytes cannot tell: pack it as '<f4'")
+        return out
     if np.isinf(out).any():  # readings are finite, so a mean or a cast went too far
         raise ValueError(f"{path}: values overflow {dtype}" + ", pack as '<f8'" * (dtype.itemsize < 8))
     if rule.get("reduce") == "circular":
         lo, hi = (np.asarray(v, dtype) for v in rule["range"])
         out = np.where(out >= hi, lo, out)
+    if not whole:
+        out[~ok] = np.nan
     return out
 
 
@@ -250,9 +273,8 @@ class Moments:
         self.mean += delta * share
         self.count = total
 
-    def add_block(self, y: np.ndarray) -> None:
-        """Merge steps along axis 0, ignoring NaN."""
-        ok = np.isfinite(y)
+    def add_block(self, y: np.ndarray, ok: np.ndarray) -> None:
+        """Merge steps along axis 0, leaving out what is missing."""
         if ok.all():
             mean = y.mean(0, dtype="f8")
             self.add(np.full(mean.shape, len(y)), mean, np.square(y - mean).sum(0))
@@ -264,10 +286,11 @@ class Moments:
 
 def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) -> None:
     """Write one replica's variables on the pack's clock, with their moments."""
-    dtype, small, big = np.dtype(spec["dtype"]), {}, {}
-    for name, p in sorted(plans.items()):  # a file does not depend on the order asked for
+    small, big = {}, {}
+    # a file does not depend on the order asked for, and bytes come last, or they would shift what follows
+    for name, p in sorted(plans.items(), key=lambda item: (item[1]["dtype"] == np.uint8, item[0])):
         shape = p["array"].shape[1:]
-        big[name] = dtype, (steps, *shape)
+        big[name] = p["dtype"], (steps, *shape)
         small[f"{name}.count"] = DTYPES["I64"], shape
         small[f"{name}.mean"] = small[f"{name}.m2"] = DTYPES["F64"], shape
         if p["masks"]:
@@ -278,11 +301,11 @@ def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) 
         raise ValueError(f"{both}: names ending in {', '.join(MOMENTS)} are taken, rename the variable")
     begins = write_header(f, small | big)
     for name, p in plans.items():
-        array, size, window = p["array"], p["size"], p["window"]
+        array, size, window, dtype = (p[k] for k in ("array", "size", "window", "dtype"))
         moments, n_ok, shortest = Moments(array.shape[1:]), [], 1.0
         single = window == 1 or p["rule"].get("reduce") == "last"  # values pass through, without a mean
-        limit = 2 ** (np.finfo(dtype if single else "f8").nmant + 1)
-        width = size * math.prod(array.shape[1:]) * array.dtype.itemsize
+        limit = 2 ** (np.finfo(dtype if single and dtype != np.uint8 else "f8").nmant + 1)
+        width = size * math.prod(array.shape[1:]) * max(4, array.dtype.itemsize)  # its moments take FP64
         chunk = max(1, BLOCK // width)
         starts = [p["begin"] + i * size for i in range(0, steps, chunk)]
         end = min(p["begin"] + steps * size, array.shape[0])
@@ -294,17 +317,17 @@ def write_replica(f: IO[bytes], plans: dict[str, dict], steps: int, spec: dict) 
                 continue
             ok = check(x, parts, array, lo, limit, p["clock"])
             if window == 1:
-                y = x[::size] if ok is None else np.where(ok, x, np.nan)[::size]
+                y, there = x[::size], np.ones(x[::size].shape, bool) if ok is None else ok[::size]
             else:
                 n = 1 + (len(x) - window) // size
                 rows = size * np.arange(n)[:, None] + np.arange(window)
                 gaps = None if ok is None else ok[rows]
-                y, r = reduce_blocks(x[rows], gaps, p["rule"], spec["min_block"])
+                y, there, r = reduce_blocks(x[rows], gaps, p["rule"], spec["min_block"])
                 shortest = min(r, shortest)
-            y = cast(y, dtype, p["rule"], array.path)
+            y = cast(y, there, dtype, p["rule"], array.path)
             f.write(np.ascontiguousarray(y))
-            moments.add_block(y)
-            n_ok.append(np.isfinite(y).reshape(len(y), -1).sum(1))
+            moments.add_block(y, there)
+            n_ok.append(there.reshape(len(y), -1).sum(1))
         found = {"count": moments.count, "mean": moments.mean, "m2": moments.m2}
         if p["masks"]:
             found["n_ok"] = np.concatenate(n_ok)
@@ -351,22 +374,26 @@ def build_pack(
     average: int = 1,
     mask: str = "ok",
     min_block: float = 0.5,
-    dtype: str = "<f4",
+    dtype: str | Mapping[str, str] = "<f4",
 ) -> Path:
     """Build, or complete, a pack and return its folder.
 
     One step in `every` is kept, as the mean of the first `average` base steps from it.
     `mask` names an extra `<variable>_<mask>` to apply on top of `<variable>_ok`. A mean
-    needs a fraction `min_block` of its readings, else it counts as missing. Any number
-    of processes may call this at once.
+    needs a fraction `min_block` of its readings, else it counts as missing. `dtype` is
+    that of all variables, or of those it names, and FP32 for the rest: "|u1" keeps images
+    and flags in bytes. Any number of processes may call this at once.
     """
     every, offset, average = map(operator.index, (every, offset, average))
     if not 1 <= average <= every:
         raise ValueError(f"average must be between 1 and every={every}, got {average}")
-    if not 0 <= min_block <= 1 or dtype not in KINDS:
-        raise ValueError(f"min_block must be a fraction and dtype one of {KINDS}, got {min_block} and {dtype!r}")
     if not variables or len(set(variables)) < len(variables):
         raise ValueError(f"name each variable once, and at least one: {list(variables)}")
+    dtypes = {v: dtype if isinstance(dtype, str) else dtype.get(v, "<f4") for v in variables}
+    if not 0 <= min_block <= 1 or not {*dtypes.values()} <= {*KINDS}:
+        raise ValueError(f"min_block must be a fraction and dtype one of {KINDS}, got {min_block} and {dtype!r}")
+    if not isinstance(dtype, str) and (unknown := dtype.keys() - dtypes.keys()):
+        raise ValueError(f"dtype names variables that are not packed: {sorted(unknown)}")
     root = open_raw(raw)
     names = sorted(root.group_keys() if replicas is None else set(replicas))
     if not names:
@@ -381,7 +408,7 @@ def build_pack(
         "average": average,
         "mask": mask,
         "min_block": min_block,
-        "dtype": dtype,
+        "dtype": dtypes,
     }
     out = Path(out)
     entries = {r: pack_replica(open_raw(root[r]), out / "files", spec) for r in names}
@@ -455,7 +482,14 @@ def pack_to_raw(pack: str | Path, raw: StoreLike | zarr.Group) -> None:
                 group.update_attributes({k: spec[k] for k in ("every", "offset")})
                 write_array(group, leaf, tensors[name])
                 if f"{name}.n_ok" in tensors:
-                    write_array(group, f"{leaf}_ok", np.isfinite(tensors[name]))
+                    write_array(group, f"{leaf}_ok", present(tensors, name, slice(None)))
+
+
+def present(tensors: dict[str, np.ndarray], name: str, steps: np.ndarray | slice) -> np.ndarray:
+    """Tell which values of a variable were read, by their NaN, or for bytes by the count of each step."""
+    if tensors[name].dtype != np.uint8:
+        return np.isfinite(tensors[name][steps])
+    return tensors[f"{name}.n_ok"][steps] > 0
 
 
 def valid_starts(ok: np.ndarray, n: int, lag: int, stride: int = 1) -> np.ndarray:
@@ -586,7 +620,8 @@ class Windows:
         }
         if self.padded:
             for a in x.values():
-                a.fill(np.nan)
+                a.fill(np.nan if a.dtype.kind == "f" else 0)
+        told = {v: np.zeros(a.shape, bool) for v, a in x.items() if self.partial and a.dtype == np.uint8}
         plan = []
         for r in np.unique(replica):
             rows, table = np.flatnonzero(replica == r), self.tables[r]
@@ -600,9 +635,14 @@ class Windows:
         for r, rows, t in plan:
             for v in self.variables:
                 m = self.maps[r][v]
-                x[v][(rows, slice(None), *map(slice, m.shape[1:]))] = m[t]
+                place = rows, slice(None), *map(slice, m.shape[1:])
+                x[v][place] = m[t]
+                if v in told:  # what is missing is 0 already
+                    known = f"{v}.n_ok" in self.maps[r]
+                    here = present(self.maps[r], v, t) if known else np.ones(t.shape, bool)
+                    told[v][place] = here.reshape(t.shape + (1,) * (m.ndim - 1))
         ok = None
         if self.partial:
-            ok = {v: np.isfinite(a) for v, a in x.items()}
-            x = {v: np.where(ok[v], a, a.dtype.type(0)) for v, a in x.items()}
+            ok = {v: told[v] if v in told else np.isfinite(a) for v, a in x.items()}
+            x = {v: a if v in told else np.where(ok[v], a, a.dtype.type(0)) for v, a in x.items()}
         return Batch(x, ok, replica, self.offset + self.every * start)

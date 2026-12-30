@@ -20,14 +20,19 @@ from malleate.rawstore import verify
 from malleate.rawstore import write_array
 
 GOLDEN = (
-    3,
-    "a-2899aa7a6f162514.safetensors",
+    1,
+    "a-a2224222d70104c5.safetensors",
     "46774d4d863544e7d132d10db41950d41ebe3f3f03a02f7420e7e8b4770e6e03",
 )
 # without gaps: two variables in FP64, one of them integers
 GOLDEN_WHOLE = (
-    "a-ea4cf69b960e2ad0.safetensors",
+    "a-dba69e6824cfa3e4.safetensors",
     "0016fdf441d41c91f17a177aa1ba61b8a5c0e994020f6413579d0ba6c107c633",
+)
+# bytes with gaps beside FP32
+GOLDEN_BYTES = (
+    "a-e6fa1ddeceecc41a.safetensors",
+    "9572832c244f06a2d6a43e8611186084f099d14aace1821fdff6e2084ef8de6b",
 )
 SIGNED = {"reduce": "circular", "range": [-np.pi, np.pi]}
 
@@ -526,6 +531,11 @@ def test_files_change_only_with_the_format(tmp_path: Path) -> None:
     pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=4, average=4)
     entry = wp.read_spec(pack)["replicas"]["a"]
     assert (wp.PACK_FORMAT, entry["file"], entry["sha256"]) == GOLDEN
+    frames = np.arange(80, dtype="u1").reshape(16, 5) * 3
+    write_one(tmp_path / "bytes", y=(frames, {}), y_ok=(ok, {}), x=(x, {}))
+    pack = wp.build_pack(tmp_path / "bytes", tmp_path, ["g/y", "g/x"], dtype={"g/y": "|u1"})
+    entry = wp.read_spec(pack)["replicas"]["a"]
+    assert (entry["file"], entry["sha256"]) == GOLDEN_BYTES
     write_one(tmp_path / "whole", b=(x, {}), a=(np.arange(16), {}))
     pack = wp.build_pack(tmp_path / "whole", tmp_path, ["g/b", "g/a"], every=2, dtype="<f8")
     entry = wp.read_spec(pack)["replicas"]["a"]
@@ -659,3 +669,116 @@ def test_messages_name_the_base_step(tmp_path: Path) -> None:
         write_array(replica.create_group("g", attributes={"every": 10, "offset": 5}), "x", x)
     with pytest.raises(ValueError, match="first at step 75 "):
         wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"], every=10, offset=5)
+
+
+def film(
+    raw: Path, name: str, rng, *, steps: int = 60, size: tuple = (5, 4, 3), whole: bool = True, **attributes
+) -> None:
+    """Write frames of bytes, some of them dropped, and a state of three channels, with gaps of its own."""
+    with new_replica(raw, name, dt=20, dt_unit="ms") as replica:
+        frames = rng.integers(0, 256, (steps, *size), "u1")
+        group = replica.create_group("cam")
+        write_array(group, "rgb", frames, **attributes)
+        ok = np.ones((steps, *size), bool) if whole else rng.random((steps, *size)) > 0.02
+        ok[rng.random(steps) < 0.15] = False
+        write_array(group, "rgb_ok", ok[:, 0, 0, 0] if whole else ok)
+        write_array(group, "rgb_good", rng.random(steps) > 0.1)
+        write_array(group, "flag", rng.random(steps) > 0.5, reduce="last")
+        state = replica.create_group("arm")
+        ok = rng.random((steps, 3)) > 0.05
+        write_array(state, "q", np.where(ok, rng.normal(size=(steps, 3)), np.nan), reduce="mean")
+        write_array(state, "q_ok", ok)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_bytes_give_the_windows_that_floats_give(tmp_path: Path, seed: int) -> None:
+    """Frames in bytes, dropped or padded ones too, are those of an FP32 pack, in a quarter of the space."""
+    rng = np.random.default_rng(seed)
+    average = int(rng.choice([1, 1, 2]))
+    every = average * int(rng.choice([1, 2]))
+    sizes = [(5, 4, 3), (3, 4, 3)] if (pad := bool(rng.random() < 0.4)) else [(5, 4, 3)] * 2
+    for name, size in zip("ab", sizes, strict=True):
+        film(tmp_path / "raw", name, rng, steps=int(rng.integers(40, 80)), size=size, reduce="last")
+    settings = {"every": every, "average": average, "mask": "ok", "min_block": float(rng.choice([0.5, 1]))}
+    names = ["cam/flag", "arm/q", "cam/rgb"]
+    if average == 1 and rng.random() < 0.4:
+        names, settings["mask"] = ["cam/rgb"], "good"
+    packs = [
+        wp.build_pack(tmp_path / "raw", tmp_path / "packs", names, dtype=dtype, **settings)
+        for dtype in ("<f4", {k: "|u1" for k in names if k != "arm/q"})
+    ]
+    options = {"n": 3, "lag": every, "pad": pad, "min_present": float(rng.choice([0, 0.5, 0.99, 1]))}
+    floats, small = (wp.Windows(p, ["a", "b"], **options) for p in packs)
+    assert len(floats) == len(small)
+    index = rng.permutation(len(small))
+    one, two = floats[index], small[index]
+    assert two.x["cam/rgb"].dtype == np.uint8 and one.x["cam/rgb"].dtype == np.float32
+    np.testing.assert_array_equal(one.start, two.start)
+    assert (one.ok is None) == (two.ok is None)
+    for name in names:
+        np.testing.assert_array_equal(one.x[name], two.x[name])
+        if one.ok is not None:
+            np.testing.assert_array_equal(one.ok[name], two.ok[name])
+    for a, b in zip(*(wp.statistics(p, ["a", "b"])["cam/rgb"] for p in packs), strict=True) if not pad else ():
+        np.testing.assert_allclose(a, b, rtol=1e-12)
+    file = wp.map_tensors(wp.replica_path(packs[1], "a"))
+    assert all(tensor.ctypes.data % tensor.itemsize == 0 for tensor in file.values())
+    theirs = load_file(wp.replica_path(packs[1], "a"))
+    np.testing.assert_array_equal(theirs["cam/rgb"], file["cam/rgb"])
+
+
+def test_bytes_go_back_to_raw(tmp_path: Path) -> None:
+    """A dropped frame is one gap in time, and the way there and back again gives the same file."""
+    rng = np.random.default_rng(5)
+    film(tmp_path / "raw", "a", rng)
+    settings = {"every": 2, "dtype": {"cam/rgb": "|u1", "cam/flag": "|u1"}}
+    names = ["cam/rgb", "cam/flag", "arm/q"]
+    pack = wp.build_pack(tmp_path / "raw", tmp_path / "packs", names, **settings)
+    assert wp.read_spec(pack)["dtype"] == {"cam/rgb": "|u1", "cam/flag": "|u1", "arm/q": "<f4"}
+    wp.pack_to_raw(pack, tmp_path / "back")
+    back = zarr.open_group(tmp_path / "back")["a"]
+    raw = zarr.open_group(tmp_path / "raw")["a"]
+    ok = raw["cam/rgb_ok"][::2]
+    assert back["cam/rgb"].dtype == np.uint8 and back["cam/rgb_ok"].shape == (30,) and verify(back) == {}
+    np.testing.assert_array_equal(back["cam/rgb_ok"][:], ok)
+    np.testing.assert_array_equal(back["cam/rgb"][:], np.where(ok[:, None, None, None], raw["cam/rgb"][::2], 0))
+    np.testing.assert_array_equal(back["cam/flag"][:], raw["cam/flag"][::2])
+    again = wp.build_pack(tmp_path / "back", tmp_path / "packs", names, **settings)
+    one, two = (wp.read_spec(p)["replicas"]["a"]["sha256"] for p in (pack, again))
+    assert one == two
+
+
+def test_one_way_to_say_a_dtype(tmp_path: Path) -> None:
+    """A pack is the same whether all variables are named, some, or none."""
+    film(tmp_path / "raw", "a", np.random.default_rng(6))
+    names = ["cam/rgb", "arm/q"]
+    said = ["<f4", {}, {"arm/q": "<f4"}, {"cam/rgb": "<f4", "arm/q": "<f4"}]
+    assert len({wp.build_pack(tmp_path / "raw", tmp_path / "packs", names, dtype=d) for d in said}) == 1
+    mixed = wp.build_pack(tmp_path / "raw", tmp_path / "packs", names, dtype={"arm/q": "<f8"})
+    tensors = wp.map_tensors(wp.replica_path(mixed, "a"))
+    assert (tensors["arm/q"].dtype, tensors["cam/rgb"].dtype) == (np.float64, np.float32)
+
+
+@pytest.mark.parametrize(
+    ("names", "options", "reason"),
+    [
+        (["arm/q"], {"dtype": "|u1"}, "is float64, and only uint8 and booleans fit"),
+        (["cam/rgb"], {"dtype": {"cam/rbg": "|u1"}}, "cam/rbg"),
+        (["cam/rgb"], {"dtype": {"cam/rgb": "<i4"}}, "dtype"),
+        (["cam/rgb"], {"dtype": "|u1", "every": 2, "average": 2}, "a mean does not fit"),
+    ],
+)
+def test_what_bytes_cannot_hold_is_refused(tmp_path: Path, names: list, options: dict, reason: str) -> None:
+    """Floats, means and misspelt names say so before a file is written."""
+    film(tmp_path / "raw", "a", np.random.default_rng(7), reduce="mean")
+    with pytest.raises(ValueError, match=reason):
+        wp.build_pack(tmp_path / "raw", tmp_path / "packs", names, **options)
+    assert not list((tmp_path / "packs").rglob("*.safetensors"))
+
+
+def test_a_frame_with_a_hole_is_refused(tmp_path: Path) -> None:
+    """Bytes have no NaN: only the count of a step tells that it is missing, so it must be missing as a whole."""
+    film(tmp_path / "raw", "a", np.random.default_rng(8), whole=False)
+    with pytest.raises(ValueError, match="partly missing.*'<f4'"):
+        wp.build_pack(tmp_path / "raw", tmp_path / "packs", ["cam/rgb"], dtype="|u1")
+    wp.build_pack(tmp_path / "raw", tmp_path / "packs", ["cam/rgb"])

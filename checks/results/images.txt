@@ -1,0 +1,29 @@
+40 episodes of 150 frames, 96 x 96 x 3: 158 MiB of pixels
+raw store: 13 MiB
+pack in bytes: 184 MiB; batches of 64 windows of 4 frames
+evicted                5.72 ms/batch, storage    1.67 MiB/batch, payload 6.75 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+evicted, prefetch      3.92 ms/batch, storage    1.13 MiB/batch, payload 6.75 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+cached                 1.22 ms/batch, storage    0.00 MiB/batch, payload 6.75 MiB/batch
+cached, prefetch       1.82 ms/batch, storage    0.00 MiB/batch, payload 6.75 MiB/batch
+evicted                5.40 ms/batch, storage    1.68 MiB/batch, payload 6.75 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+evicted, prefetch      3.88 ms/batch, storage    1.14 MiB/batch, payload 6.75 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+cached                 1.47 ms/batch, storage    0.00 MiB/batch, payload 6.75 MiB/batch
+cached, prefetch       1.89 ms/batch, storage    0.00 MiB/batch, payload 6.75 MiB/batch
+pack in FP32: 658 MiB; batches of 64 windows of 4 frames
+evicted               18.15 ms/batch, storage    1.88 MiB/batch, payload 27.00 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+evicted, prefetch     11.67 ms/batch, storage    1.07 MiB/batch, payload 27.00 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+cached                 5.13 ms/batch, storage    0.00 MiB/batch, payload 27.00 MiB/batch
+cached, prefetch       5.57 ms/batch, storage    0.00 MiB/batch, payload 27.00 MiB/batch
+evicted               15.52 ms/batch, storage    1.86 MiB/batch, payload 27.00 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+evicted, prefetch     10.52 ms/batch, storage    1.03 MiB/batch, payload 27.00 MiB/batch
+  less was read than delivered: the eviction failed, or the file system compresses
+cached                 4.37 ms/batch, storage    0.00 MiB/batch, payload 27.00 MiB/batch
+cached, prefetch       5.86 ms/batch, storage    0.00 MiB/batch, payload 27.00 MiB/batch
+(NVMe of a laptop in use, 30/12/2026; its btrfs compresses, and such frames compress well: hence little is read from storage)

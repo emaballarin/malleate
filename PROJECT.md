@@ -32,8 +32,8 @@ them, and sample random windows in time from memory-mapped packs. Python package
 ## Conventions
 
 - **Authority:** the four specification files, then the tests, then the code. A conflict is a question to raise.
-- **`PACK_FORMAT`** goes up if and only if the same inputs give different bytes. A change to `GOLDEN` in `tests/test_windowpack.py`
-  without it is an error.
+- **`PACK_FORMAT`** is 1, and stays so until packs are in real use. From then on it goes up if and only if the same inputs give
+  different bytes, and a change to `GOLDEN` in `tests/test_windowpack.py` without it is an error.
 - **The core needs `numpy`, `zarr`, `numcodecs[pcodec]` and `msgspec` only.** Converters import their packages in their own module, and
   no module is named after the package it reads.
 - Raw is written once: new arrays may be added to a finished replica, sealed ones never change.

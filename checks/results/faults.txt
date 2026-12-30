@@ -1,4 +1,4 @@
-244 faults, each in a fresh copy: 243 in one run on 928c4dc, 29/12/2026 07:12; the one marked * on the commit after it, once a test was put right
+244 faults, each in a fresh copy: 243 in one run on the commit "Fix what the fourth review found", 29/12/2026 07:12; the one marked * on the commit after it, once a test was put right
   caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  review 1: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]

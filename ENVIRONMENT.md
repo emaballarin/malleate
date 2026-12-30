@@ -1,6 +1,6 @@
 # Environment
 
-29/12/2026. Everything needed to work with raw stores, packs, simulation files and recordings. `pyproject.toml` lists the same as extras of the package. The tests pass with these versions on x86-64 Linux; `constraints.txt` pins them and their dependencies, except for the reference programs.
+30/12/2026. Everything needed to work with raw stores, packs, simulation files and recordings. `pyproject.toml` lists the same as extras of the package. The tests pass with these versions on x86-64 Linux; `constraints.txt` pins them and their dependencies, except for the reference programs.
 
 ## Python packages
 
@@ -41,7 +41,9 @@ uv pip install -c constraints.txt pytest "moto[server]" boto3 MDAnalysisTests sc
 
 The core packages are enough for `import malleate`: checked with every other one blocked.
 
-**An environment with older versions** was tested as well: `zarr` 3.4.2, `numcodecs` 0.17.1, `numpy` 2.5.4, `xarray` 2026.9.0, `grain` 0.2.18, `mujoco` 3.17.0. The tests pass there too, with the same packs byte for byte. `s3fs`, `moto`, `boto3`, `lerobot` and `mlcolvar` are not in it, so the 3 tests that need them are skipped.
+**An environment with older versions** was tested as well: `zarr` 3.4.2, `numcodecs` 0.17.1, `numpy` 2.5.4, `xarray` 2026.9.0, `grain` 0.2.18, `mujoco` 3.17.0. The tests pass there too, with the same packs byte for byte. `lerobot` and `mlcolvar` are not in it, so the 2 tests that need them are skipped. They passed on 30/12/2026 in an environment of their own, together with all others.
+
+**S3 and `python-dateutil`:** `botocore` caps it below 3, for no reason that shows: `test_s3.py` passes with 4.0.0. In an environment that holds a newer one, install `s3fs` and what it brings with `--no-deps`, or override the cap: `override-dependencies = ["python-dateutil>=4.0.0"]` for uv.
 
 ## Reference programs
 

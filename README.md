@@ -1,6 +1,6 @@
 # malleate
 
-29/12/2026, pack format 3. Array datasets for research: molecular dynamics, robots, sensors, weather. Record or import runs, reshape them, and draw random training windows. This file says how the data are stored and why, with the measurements behind each choice.
+30/12/2026, pack format 1. Array datasets for research: molecular dynamics, robots, sensors, weather. Record or import runs, reshape them, and draw random training windows. This file says how the data are stored and why, with the measurements behind each choice.
 
 **In one line:** Zarr v3 is the raw archive and the interchange format, local or on S3. Safetensors is the memory-mapped training copy. Windows are indices computed on the fly, never stored.
 
@@ -169,7 +169,7 @@ packs/
 | `average` | Average the first this many base steps of each `every`; 1 keeps a single step |
 | `mask` | Also apply `VARIABLE_MASK`, on top of `VARIABLE_ok` |
 | `min_block` | Fraction of an average that must be present, default 0.5. 0 needs one reading, which for `last` is the last one |
-| `dtype` | `"<f4"` by default, or `"<f8"`. Integers it would round and values it would overflow are refused, and so are complex numbers: store their parts |
+| `dtype` | `"<f4"` by default, `"<f8"`, or `"\|u1"` for images and flags. One for all, or a mapping for the variables it names, and FP32 for the rest. Integers it would round and values it would overflow are refused, and so are complex numbers: store their parts |
 
 | Argument of `Windows` | Meaning |
 |---|---|
@@ -183,6 +183,19 @@ packs/
 - **Mixed clocks:** to combine positions with velocities saved every 10 steps, build the pack with `every=10`.
 - **Statistics** come from moments stored per replica, so any split is a merge and nothing is reread. Pass training replicas only. A channel that was never read gets NaN.
 - **Clean up:** delete `packs/` whole. After a killed build, `packs/files/*.partial` can go once no build is running.
+
+### Images
+
+```python
+film = build_pack("raw.zarr", "packs", ["camera/rgb", "arm/state"], dtype={"camera/rgb": "|u1"})
+```
+
+- **Bytes stay bytes** where `dtype` says so, for variables that raw holds as `uint8` or booleans. Batches carry them as `uint8`: turn them into floats on the GPU, and before any subtraction, which would wrap around.
+- **It has to be said,** because the default gives floats, in 4 times the space. For 6,000 frames of 96 × 96 × 3 the packs take 184 and 658 MiB, and 64 windows of 4 frames 1.2 to 1.5 ms against 4.4 to 5.1, from memory (`checks/results/images.txt`).
+- **Dropped frames are gaps** like any other: 0 in `x`, false in `ok`. A frame must be missing as a whole, because bytes have no NaN, and only the count of its channels tells. Pack one with holes as FP32.
+- **Averages** do not fit into bytes. Declare `reduce="last"`, or pack as FP32.
+- **Statistics** are per pixel and colour, and take 24 bytes for each in every replica: as much as 24 frames.
+- **Compressed video** is not read. Decode it, and write the frames to raw, which compresses them without loss.
 
 ### Averaging
 
@@ -370,7 +383,7 @@ zarr-python [merges nearby reads](https://zarr.readthedocs.io/en/stable/blog/zar
 | Bit flip in a pack | A plausible value | `malleate verify packs/HASH`; not checked while training |
 | Raw edited after sealing | A pack that no longer matches | Next build that reads it, or `malleate verify raw.zarr` |
 | Mask lost from raw | Gaps in integers read as 0 | The replica lists its arrays |
-| Pack built by older code | Old values reused | `PACK_FORMAT` in the key, and a test that fails if the bytes of two sample packs change. It misses what only changes the last digits of a mean |
+| Pack built by older code | Old values reused | `PACK_FORMAT` in the key, and a test that fails if the bytes of three sample packs change. It misses what only changes the last digits of a mean |
 | Averaged data with a prediction loss | A biased operator | None in the code: section 4 |
 | Averaged wrapped coordinate | 2.598 instead of 0.098, box length 10 | `reduce="circular"` with its `range` |
 | MD molecule crossing the box | A step of 6.79 nm where the drift is 1.33 nm | `trajectory` follows it; `furthest_move` shows how safely |

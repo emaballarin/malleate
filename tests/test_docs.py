@@ -36,3 +36,7 @@ def test_the_examples_run(tmp_path: Path, monkeypatch) -> None:
             mujoco.mj_step(found["model"], data, nstep=10)
         np.testing.assert_allclose(data.qpos, found["states"][k, 1], atol=1e-4)
     assert abs(found["mean"] - 0.15) < 0.01
+    film = zarr.open_group("film.zarr", mode="r")["clip/camera/rgb"][:]
+    assert found["frames"].dtype == np.uint8 and found["frames"].shape == (8, 4, 24, 24, 3)
+    np.testing.assert_allclose(found["colour_mean"], film.mean((0, 1, 2)))
+    np.testing.assert_allclose(found["colour_std"], film.std((0, 1, 2)))

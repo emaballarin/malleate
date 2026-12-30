@@ -50,8 +50,11 @@ def show(args: argparse.Namespace) -> int:
         return 0
     spec = read_spec(args.path)
     size = sum(e["bytes"] for e in spec["replicas"].values())
-    settings = ", ".join(f"{k}={spec[k]}" for k in ("every", "offset", "average", "mask", "min_block", "dtype"))
-    print(f"{len(spec['replicas'])} replicas, {size / 2**20:.1f} MiB; {settings}\n" + "\n".join(spec["variables"]))
+    settings = ", ".join(f"{k}={spec[k]}" for k in ("every", "offset", "average", "mask", "min_block"))
+    print(
+        f"{len(spec['replicas'])} replicas, {size / 2**20:.1f} MiB; {settings}\n"
+        + "\n".join(f"{v}, {spec['dtype'][v]}" for v in spec["variables"])
+    )
     return 0
 
 
