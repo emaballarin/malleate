@@ -30,6 +30,7 @@ from zarr.codecs import ZstdCodec
 from zarr.codecs.numcodecs import PCodec
 from zarr.core.sync import sync
 from zarr.errors import ChunkNotFoundError
+from zarr.storage import FsspecStore
 from zarr.storage import StoreLike
 from zarr.storage import ZipStore
 
@@ -322,8 +323,9 @@ def new_replica(
 
     The time step belongs to the replica, so nothing is inferred from, or written to,
     the rest of the store. The attribute `arrays` lists what the block wrote, for `verify`.
-    If step 0 is not at time 0, pass its time as `t0`, in the same unit. A replica left by a killed run blocks its name until it is replaced on
-    purpose, because another process might still be writing it.
+    If step 0 is not at time 0, pass its time as `t0`, in the same unit. A replica left by
+    a killed run blocks its name until it is replaced on purpose, because another process
+    might still be writing it.
     """
     if not (np.isfinite(dt) and dt > 0 and dt_unit):
         raise ValueError(f"{name}: dt must be positive and have a unit, got {dt}")
@@ -617,16 +619,22 @@ def archive(raw: str | Path, target: str | Path) -> Path:
 
 
 def open_raw(raw: StoreLike | zarr.Group, mode: Literal["r", "a"] = "r") -> zarr.Group:
-    """Open a store by path, URL, or the name of a .zip file written by `archive`.
+    """Open a store by path, URL, or the name of a .zip file written by `archive`, or a group afresh.
 
-    Consolidated metadata is passed over: it does not know of replicas written since.
+    What others wrote since is seen: consolidated metadata is passed over, and the listings
+    that fsspec remembers of a bucket are dropped.
     """
     if isinstance(raw, zarr.Group):
-        if raw.metadata.consolidated_metadata is None:
-            return raw
-        return zarr.open_group(raw.store, path=raw.path, mode="r" if raw.read_only else "r+", use_consolidated=False)
-    if isinstance(raw, str | Path) and str(raw).endswith(".zip"):
-        if mode != "r":
-            raise ValueError(f"{raw}: an archive cannot be added to")
-        raw = ZipStore(raw, mode="r")
-    return zarr.open_group(raw, mode=mode, use_consolidated=False)
+        root = raw
+        if raw.metadata.consolidated_metadata is not None:
+            mode = "r" if raw.read_only else "r+"
+            root = zarr.open_group(raw.store, path=raw.path, mode=mode, use_consolidated=False)
+    else:
+        if isinstance(raw, str | Path) and str(raw).endswith(".zip"):
+            if mode != "r":
+                raise ValueError(f"{raw}: an archive cannot be added to")
+            raw = ZipStore(raw, mode="r")
+        root = zarr.open_group(raw, mode=mode, use_consolidated=False)
+    if isinstance(root.store, FsspecStore):
+        root.store.fs.invalidate_cache()
+    return root

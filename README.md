@@ -97,7 +97,7 @@ with new_replica("raw.zarr", "robot1_trial3", dt=1, dt_unit="ms", system="robot1
 - **All or nothing:** an error inside `new_replica` removes the replica. A killed process leaves one without `complete`, which nothing will pack; pass `replace_unfinished=True` to write it again. The same goes for files that a killed deletion left under the name.
 - **One file per store:** `archive("raw.zarr", "raw.zip")` writes a finished store as one file, which every reader here takes in place of the store. Use it for many short replicas, which take about a dozen files each.
 - **Larger than memory:** `ArrayWriter(group, name, shape, dtype, attributes)` takes blocks of any length through `append`, then `close`. `write_series` reads from a source block by block, and writes the mask if there are gaps.
-- **On S3:** use `"s3://bucket/raw.zarr"` in place of the path. Credentials and endpoint come from the usual `AWS_*` variables. For other options, open the group with `zarr.open_group` and pass that.
+- **On S3:** use `"s3://bucket/raw.zarr"` in place of the path. Credentials and endpoint come from the usual `AWS_*` variables. For other options, open the group with `zarr.open_group` and pass that. Everything works there but `archive`, which reads a folder. Listings are asked for afresh whenever a store is opened, so a session that stays open sees what others uploaded.
 
 ### Seals
 
