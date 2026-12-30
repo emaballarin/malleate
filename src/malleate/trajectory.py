@@ -42,7 +42,7 @@ from .rawstore import write_array
 from .topology import write_atoms
 
 UNITS = {"positions": "nm", "velocities": "nm/ps", "forces": "kJ/(mol nm)"}
-LONG = 100  # moves of one molecule that tell how far it goes
+LONG = 400  # moves of one molecule that tell how far it goes: with 100, the estimate is half too high
 FAR = 999  # nm. A .gro has no room beyond, and an .xtc garbles frames from some 3000 nm on
 NEIGHBOURS = np.stack(np.meshgrid(*[[-1, 0, 1]] * 3, indexing="ij"), -1).reshape(-1, 3)
 

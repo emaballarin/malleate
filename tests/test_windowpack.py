@@ -787,9 +787,11 @@ def test_packs_from_before_the_number_was_reset_are_refused(tmp_path: Path) -> N
     """The first format was called 1 as well, and told one dtype for all."""
     write_one(tmp_path / "raw", x=(np.arange(9.0), {}))
     path = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"]) / "pack.json"
-    path.write_text(json.dumps(json.loads(path.read_text()) | {"dtype": "<f4"}))
-    with pytest.raises(ValueError, match="earlier format"):
-        wp.read_spec(path.parent)
+    spec = json.loads(path.read_text())
+    for old in (spec | {"dtype": "<f4"}, {k: v for k, v in spec.items() if k != "dtype"}):
+        path.write_text(json.dumps(old))
+        with pytest.raises(ValueError, match="earlier format"):
+            wp.read_spec(path.parent)
 
 
 @pytest.mark.parametrize(

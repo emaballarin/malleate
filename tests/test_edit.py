@@ -579,8 +579,10 @@ def test_pieces_of_a_replica_opened_by_itself_know_its_name(tmp_path: Path) -> N
         lambda t, w: np.gradient(w, axis=0),
         lambda t, w: np.diff(w, axis=0, append=w[-1:]),
         lambda t, w: (w - w.mean(0)) / w.std(0),
+        lambda t, w: w + 0.01 * np.arange(len(w))[:, None],
+        lambda t, w: w / len(w),
     ],
-    ids=["centre", "sum", "difference", "next", "standardise"],
+    ids=["centre", "sum", "difference", "next", "standardise", "place", "length"],
 )
 def test_fine_time_stamps_do_not_excuse_mixing(tmp_path: Path, monkeypatch, unit: float, mixes) -> None:
     """A clock in ns varies by 1e12 within minutes, and says nothing about how a rotation rate is rounded."""
@@ -602,8 +604,10 @@ def test_a_store_of_its_own_keeps_its_name(tmp_path: Path, monkeypatch, name: st
         write_array(replica, "x", x)
     (tmp_path / "link").symlink_to(tmp_path / "raw" / name)
     monkeypatch.chdir(tmp_path / "raw" / name)
-    for k, path in enumerate([tmp_path / "raw" / name, f"../{name}/", ".", tmp_path / "link"]):
+    for k, path in enumerate([tmp_path / "raw" / name, f"../{name}/", "."]):
         cut(zarr.open_group(path), tmp_path / "pieces", {f"p{k}": (0, 10)})
+    with pytest.raises(ValueError, match="open it through its store"):  # known as `link`, or by its own name?
+        cut(zarr.open_group(tmp_path / "link"), tmp_path / "pieces", {"link": (0, 10)})
     archive(tmp_path / "raw" / name, tmp_path / f"{name}.zip")
     cut(open_raw(tmp_path / f"{name}.zip"), tmp_path / "pieces", {"zip": (0, 10)})
     root = open_raw(tmp_path / "pieces")
@@ -617,3 +621,31 @@ def test_families_know_replicas_written_since(tmp_path: Path) -> None:
     old = zarr.open_group(tmp_path / "raw")
     cut(writable(tmp_path / "raw"), tmp_path / "raw", {"piece": (0, 40)})
     assert families(old)("piece") == "run"
+
+
+def test_a_function_need_not_repeat_itself_to_the_last_digit(tmp_path: Path) -> None:
+    """Sums by index on a GPU are taken in any order, so two calls on one block differ in rounding."""
+    replica, rng = make(tmp_path / "raw", 20, gaps=0), np.random.default_rng(0)
+    derive(
+        replica,
+        "fast/y",
+        lambda x: np.stack([x[:, 0, 0], rng.normal(size=len(x)) * 1e-6], 1).astype("f4"),
+        ["fast/pos"],
+    )
+    with pytest.raises(ValueError, match="depend on their neighbours"):
+        derive(replica, "fast/z", lambda x: x - x.mean(0) + rng.normal(size=x.shape) * 1e-6, ["fast/pos"])
+
+
+def test_a_short_last_block_is_not_held_against_a_function(tmp_path: Path, monkeypatch) -> None:
+    """Two steps at rest tell nothing of how sums that cancel are rounded."""
+    monkeypatch.setattr("malleate.edit.BLOCK", 100 * 2 * 4)
+    x = np.stack([5 * np.sin(np.arange(202)), np.ones(202)], 1).astype("f4")
+    x[-2:] = 3
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", x)
+
+    def rounded(x: np.ndarray) -> np.ndarray:
+        """Give 0 but for rounding, which goes by the number of rows."""
+        return (np.random.default_rng(len(x)).normal(size=(len(x), 1)) * 1e-6).astype("f4")
+
+    derive(replica, "g/y", rounded, ["g/x"])

@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 import zarr
+from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+from fsspec.implementations.local import LocalFileSystem
 from zarr.core.sync import sync
 from zarr.storage import FsspecStore
 
@@ -400,3 +402,18 @@ def test_a_store_behind_fsspec_is_judged_alike(tmp_path: Path) -> None:
     assert verify(open_raw(store)) == {"run": "files without a zarr.json"}
     with pytest.raises(FileExistsError, match="has files but is no replica"):
         new_replica(store, "run", dt=1, dt_unit="s").__enter__()
+
+
+def test_a_store_on_a_file_system_of_another_library(tmp_path: Path) -> None:
+    """Below the wrapper of pyarrow's file systems lies nothing that knows of fsspec's caches."""
+
+    class Wrapped(LocalFileSystem):
+        """Hold another library's file system, as `ArrowFSWrapper` does."""
+
+        fs = object()
+
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica, "x", np.ones(3))
+    store = FsspecStore(AsyncFileSystemWrapper(Wrapped()), path=str(tmp_path / "raw"))
+    root = open_raw(zarr.open_group(store, mode="r"))
+    assert [*root.group_keys()] == ["a"] and root["a/x"][:].tolist() == [1, 1, 1]

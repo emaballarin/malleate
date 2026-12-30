@@ -427,7 +427,8 @@ def read_spec(pack: str | Path) -> dict:
     if not path.exists():
         raise FileNotFoundError(f"{path} does not exist: run build_pack")
     spec = json.loads(path.read_text())
-    if spec.get("format") == PACK_FORMAT and not isinstance(spec["dtype"], dict):  # the number was reset on 30/12/2026
+    # the number started again at 1 on 30/12/2026, and packs then began to tell the dtype of each variable
+    if spec.get("format") == PACK_FORMAT and not isinstance(spec.get("dtype"), dict):
         raise ValueError(f"{path} is of an earlier format: build it again")
     if spec.get("format") != PACK_FORMAT:
         raise ValueError(f"{path} has format {spec.get('format')}, not {PACK_FORMAT}")

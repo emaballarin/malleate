@@ -611,7 +611,7 @@ def wander(steps: np.ndarray, boxes: np.ndarray) -> tuple[int, float]:
 @pytest.mark.parametrize("case", ["free", "plane", "pore", "half bound", "drift", "few frames"])
 def test_wrong_moves_are_expected_where_they_happen(case: str) -> None:
     """In a membrane, in a pore, beside molecules that are bound, and in a stream."""
-    rng, frames = np.random.default_rng(13), 5 if case == "few frames" else 300
+    rng, frames = np.random.default_rng(13), 5 if case == "few frames" else 500
     steps = rng.normal(scale=0.16, size=(frames, 60_000 // frames, 3))
     if case == "plane":
         steps[:, :, 2] *= 0.05

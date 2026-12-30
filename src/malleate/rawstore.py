@@ -639,7 +639,7 @@ def open_raw(raw: StoreLike | zarr.Group, mode: Literal["r", "a"] = "r") -> zarr
     while isinstance(store, WrapperStore):
         store = store._store
     layer = getattr(store, "fs", None)
-    while layer is not None:  # a file system may stand on another
+    while hasattr(layer, "invalidate_cache"):  # a file system may stand on another
         layer.invalidate_cache()
         layer = getattr(layer, "fs", None) or getattr(layer, "sync_fs", None)
     return root

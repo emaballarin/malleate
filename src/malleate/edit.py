@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import operator
+import os
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -17,6 +18,7 @@ from collections.abc import Set as AbstractSet
 from contextlib import ExitStack
 from itertools import accumulate
 from itertools import pairwise
+from pathlib import Path
 
 import numpy as np
 import zarr
@@ -247,8 +249,9 @@ def derive(
         for blocks, whole in read_together(replica, inputs, steps):
             seen, half, probes = seen + len(whole), len(whole) // 2, None
             if writer is None or seen == steps:  # before the function sees the block, which it may change
-                varies = max(float(spread_of(b).max()) for b in blocks)
-                probes = [np.array(function(*part)) for part in other_blocks(blocks, half)]  # it may reuse its output
+                parts = other_blocks(blocks, half, alone=writer is None)
+                probes = [np.array(function(*part)) for part in parts]  # a copy: it may reuse its output
+                varies = max((float(spread_of(b).max()) for b in blocks if b.size > len(b)), default=0.0)
             y = np.asarray(function(*blocks))
             if y.shape[:1] != whole.shape:
                 raise ValueError(f"{name}: the function returned shape {y.shape} for {len(whole)} steps")
@@ -352,24 +355,31 @@ def spread_of(x: np.ndarray) -> np.ndarray:
     return np.abs(np.where(some, x - x.sum(0) / np.maximum(some.sum(0), 1), 0)).max(0, initial=0)
 
 
-def other_blocks(blocks: Sequence[np.ndarray], half: int) -> Iterator[list[np.ndarray]]:
-    """Yield copies of a block to try a function on: its second half alone, then with other steps in either half."""
+def other_blocks(blocks: Sequence[np.ndarray], half: int, *, alone: bool) -> Iterator[list[np.ndarray]]:
+    """Yield copies of a block to try a function on.
+
+    First the block itself, then with other steps in its first half and in its second, then
+    its second half alone, if asked for.
+    """
     steps = np.arange(len(blocks[0]))
-    yield [b[half:].copy() for b in blocks]
+    yield [b.copy() for b in blocks]
     for changed, taken in ((steps[:half], steps[half:]), (steps[half:], steps[:half])):
         place = steps.copy()
         if len(taken):
             place[changed] = np.resize(taken[::-1], len(changed))
         yield [b[place] for b in blocks]
+    if alone:
+        yield [b[half:].copy() for b in blocks]
 
 
-def agree(one: np.ndarray, other: np.ndarray, varies: float | None = None) -> bool:
+def agree(one: np.ndarray, other: np.ndarray, noise: np.ndarray | float, varies: float | None = None) -> bool:
     """Tell whether two results for the same steps are the same but for rounding.
 
     In blocks of one shape, a step is rounded alike whatever its neighbours hold: one unit in
-    the last place of the channel's largest number is ample. In blocks of two shapes a sum may
-    be taken in another order. Then `varies`, how far the inputs vary, tells how much sums that
-    cancel may differ, and a small part of what the channel varies is let through as well.
+    the last place of the channel's largest number is ample, and some of the `noise` between
+    two calls on one block, as of sums on a GPU. In blocks of two shapes a sum may be taken in
+    another order. Then `varies`, how far the inputs vary, tells how much sums that cancel may
+    differ, and a small part of what the channel varies is let through as well.
     """
     if one.shape != other.shape or other.dtype.kind not in "fc":
         return np.array_equal(one, other)
@@ -377,8 +387,13 @@ def agree(one: np.ndarray, other: np.ndarray, varies: float | None = None) -> bo
     allowed = eps * np.abs(np.where(some, other, 0)).max(0, initial=0).astype("f8")
     if varies is not None:
         allowed = ROUNDING * (allowed + min(eps, np.finfo("f4").eps) * varies) + ALIKE * spread_of(other)
-    apart = np.abs(np.where(some, one, 0).astype(np.result_type(other, "f8")) - np.where(some, other, 0))
-    return np.array_equal(some, np.isfinite(one)) and bool((apart <= allowed).all())
+    return np.array_equal(some, np.isfinite(one)) and bool((apart(one, other) <= allowed + ROUNDING * noise).all())
+
+
+def apart(one: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """Return how far two results are from one another, in FP64, and 0 where either is missing."""
+    both = np.isfinite(one) & np.isfinite(other)
+    return np.abs(np.where(both, one, 0).astype(np.result_type(other, "f8")) - np.where(both, other, 0))
 
 
 def check_steps_alone(name: str, y: np.ndarray, half: int, probes: Sequence[np.ndarray], varies: float) -> None:
@@ -387,13 +402,13 @@ def check_steps_alone(name: str, y: np.ndarray, half: int, probes: Sequence[np.n
     `y` is the result for a block, and `probes` are those for `other_blocks`. Other steps in
     one half must leave the results for the other as they are, and so must their absence.
     """
-    alone, early, late = probes
-    if not (
-        early.shape == late.shape == y.shape
-        and agree(early[half:], y[half:])
-        and agree(late[:half], y[:half])
-        and agree(alone, y[half:], varies)
-    ):
+    again, early, late, *alone = probes
+    good = again.shape == early.shape == late.shape == y.shape
+    if good:
+        noise = apart(again, y).max(0, initial=0) if y.dtype.kind in "fc" else 0.0
+        good = agree(early[half:], y[half:], noise) and agree(late[:half], y[:half], noise)
+        good = good and all(agree(part, y[half:], noise, varies) for part in alone)
+    if not good:
         raise ValueError(
             f"{name}: steps depend on their neighbours, so the result would depend on how it is read. "
             "Or it rounds coarsely, as a sum of very many numbers does: compute it in FP64"
@@ -405,6 +420,9 @@ def name_of(replica: zarr.Group) -> str:
     if replica.basename:
         return replica.basename
     store = replica.store
-    if isinstance(store, LocalStore):
-        return store.root.resolve().name
-    return str(getattr(store, "path", store)).rstrip("/").rpartition("/")[2].removesuffix(".zip")
+    names = {str(getattr(store, "path", store)).rstrip("/").rpartition("/")[2].removesuffix(".zip")}
+    if isinstance(store, LocalStore):  # a link has a name, and what it leads to another
+        names = {Path(os.path.abspath(store.root)).name, store.root.resolve().name}
+    if len(names) > 1 or names == {""}:
+        raise ValueError(f"{store}: the replica's name is not clear {sorted(names)}: open it through its store")
+    return names.pop()
