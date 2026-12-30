@@ -131,13 +131,14 @@ def test_what_others_upload_is_seen(client, tmp_path: Path) -> None:
     assert [*root.group_keys()] == ["a"] and verify(root) == {}
     logging = LoggingStore(FsspecStore.from_url(raw), log_level="ERROR")
     below = FsspecStore(DirFileSystem("lab/raw.zarr", root.store.fs, asynchronous=True), path="")
-    wrapped = [zarr.open_group(store, mode="r") for store in (logging, below)]
-    assert all([*old.group_keys()] == ["a"] for old in wrapped)
+    wrapped = [zarr.open_group(store, mode="r") for store in (below, logging)]
+    assert all([array.path for array in arrays(old)] == ["a/g/x"] for old in wrapped)
     for item in client.list_objects_v2(Bucket="lab", Prefix="raw.zarr/a/")["Contents"]:
         key = item["Key"]
-        client.copy_object(Bucket="lab", Key=key.replace("/a/", "/b/"), CopySource={"Bucket": "lab", "Key": key})
-    for old in wrapped:
-        assert sorted(open_raw(old).group_keys()) == ["a", "b"]
+        for new in {key.replace("/a/", "/b/"), key.replace("/g/x/", "/g/z/")} - {key}:  # a replica, and an array in one
+            client.copy_object(Bucket="lab", Key=new, CopySource={"Bucket": "lab", "Key": key})
+    for old in wrapped:  # the first to be asked renews the connection that both share
+        assert [array.path for array in arrays(open_raw(old))] == ["a/g/x", "a/g/z", "b/g/x"]
     assert sorted(open_raw(raw).group_keys()) == ["a", "b"]
     pack = build_pack(raw, tmp_path, ["g/x"])
     assert sorted(read_spec(pack)["replicas"]) == ["a", "b"]

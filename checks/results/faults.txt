@@ -1,4 +1,4 @@
-244 faults, each in a fresh copy: 243 in one run on the commit "Fix what the fourth review found", 29/12/2026 07:12; the one marked * on the commit after it, once a test was put right
+271 faults, each in a fresh copy: 270 in one run on the commit "Fix what the fifth review found", 30/12/2026 03:07; the one marked * by hand on the commit after it, once its test was sharpened
   caught  review 1: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  review 1: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
@@ -98,7 +98,6 @@
   caught  derive: comparison with a gap passes for a reading: test_derived_values_equal_a_direct_computation[0.1-1]
   caught  derive: diverged result taken for a gap: test_a_diverging_function_is_not_a_gap
   caught  derive: steps mixed: test_functions_that_mix_steps_are_refused[1-centre]
-  caught  derive: running sum passes: test_functions_that_mix_steps_are_refused[1-centre]
   caught  derive: function works in place: test_functions_may_change_their_input
   caught  derive: failed result left behind: test_damage_is_not_cut_or_derived
   caught  derive: result on another clock: test_failed_derivations_leave_the_replica_alone[slow/y-<lambda>-inputs1-another clock]
@@ -180,9 +179,7 @@
   caught  cut: piece of a piece forgets its run: test_arrays_at_the_top_masks_with_fewer_axes_and_pieces_of_pieces
   caught  cut: copy under another name has no origin: test_no_split_divides_a_run_from_its_pieces
   caught  cut: empty group kept: test_a_group_without_a_step_in_a_piece_is_left_out
-  caught  derive: output reused in the check: test_functions_may_reuse_their_output
   caught  derive: last block unchecked: test_mixed_steps_show_in_small_channels_and_late[after a rest]
-  caught  derive: tolerance of the largest channel: test_mixed_steps_show_in_small_channels_and_late[beside one that varies much]
   caught  derive: infinity taken for a gap: test_infinity_is_never_a_gap
   caught  derive: blocks of one step: test_functions_that_mix_steps_are_refused[1-centre]
   caught  derive: new group without a clock: test_new_groups_get_the_clock_and_the_list
@@ -214,15 +211,13 @@
   caught  HDF5: marker of booleans: test_a_marker_counts_where_the_dtype_can_hold_it[-999]
   caught  HDF5: marker that no array holds: test_markers_are_compared_as_the_file_holds_them
   caught  CF: packing of decoded data not noted: test_valid_limits_in_either_unit[x1-attrs1-True-True]
-  caught  derive: tolerance too wide: test_mixed_steps_show_in_every_precision[FP16 differences]
-  caught  derive: rounding refused: test_rounding_is_no_mixing_of_steps
-  caught  derive: tolerance summed in FP16: test_mixed_steps_show_in_every_precision[FP16 sum]
   caught  derive: old listing believed: test_other_handles_lose_nothing
   caught  derive: loss forgotten after a failure: test_the_list_follows_what_became_of_a_variable
   caught  derive: mask of an earlier try still listed: test_the_list_follows_what_became_of_a_variable
   caught  derive: unfinished array still listed: test_the_list_follows_what_became_of_a_variable
   caught  derive: attributes of an older handle written: test_notes_through_a_fresh_handle_survive_a_derivation
   caught  pack: run of a piece forgotten: test_families_survive_a_pack
+  caught  store: stale listing inside a replica believed: test_other_handles_lose_nothing
   caught  CF: marker lost in unpacking: test_a_marker_is_compared_as_the_file_holds_it[missing_value]
   caught  CF: marker cut to fewer bits: test_a_marker_of_another_dtype_marks_nothing_else
   caught  CF: marker with the other sign: test_markers_count_before_anything_is_converted[x6-attrs6-values6]
@@ -232,7 +227,6 @@
   caught  trajectory: small start passed over: test_a_small_start_is_kept_in_a_long_run
   caught  CF: sign of a marker ignored: test_a_marker_of_another_dtype_marks_nothing_else
   caught  derive: sums that cancel refused: test_rounding_is_no_mixing_of_steps
-  caught  derive: size of an input excuses mixing: test_a_large_input_does_not_excuse_mixing[time since the block began]
   caught  derive: loss unknown to an older handle: test_older_handles_know_of_no_loss
   caught  derive: stale listing of the group: test_a_failure_leaves_nothing_in_a_group_with_an_old_listing
   caught  cut: replica that is a store of its own has no name: test_pieces_of_a_replica_opened_by_itself_know_its_name
@@ -242,4 +236,37 @@
   caught  CF: marker of complex data: test_markers_count_before_anything_is_converted[x5-attrs5-values5]
   caught  CF: scale of a time axis overflows: test_a_packed_time_axis_is_unpacked
   caught  trajectory: laps beside a start: test_a_small_start_is_kept_in_a_long_run
-* caught  store: stale listing inside a replica believed: test_other_handles_lose_nothing
+  caught  bytes: floats cut to bytes: test_what_bytes_cannot_hold_is_refused[names0-options0-is float64, and only uint8 and booleans fit]
+  caught  bytes: mean cut to bytes: test_what_bytes_cannot_hold_is_refused[names3-options3-a mean does not fit]
+  caught  bytes: frame with a hole passes: test_a_frame_with_a_hole_is_refused
+  caught  key misses the dtype: test_files_change_only_with_the_format
+  caught  bytes: dropped frames unmarked: test_bytes_give_the_windows_that_floats_give[2]
+  caught  bytes: replica without a mask all missing: test_bytes_give_the_windows_that_floats_give[0]
+  caught  bytes: padding taken for readings: test_bytes_give_the_windows_that_floats_give[0]
+  caught  bytes: padding is not 0: test_bytes_give_the_windows_that_floats_give[0]
+  caught  packs: hidden values shown: test_windows_match_direct_indexing[1-step-0-True]
+  caught  packs: misspelt variable in dtype: test_what_bytes_cannot_hold_is_refused[names1-options1-cam/rbg]
+  caught  statistics: gaps counted: test_statistics_match_the_data[1-step-True]
+  caught  last: missing reading passes: test_last_reading_needs_enough_of_its_block
+  caught  S3: listings remembered: test_what_others_upload_is_seen
+  caught  expected moves: all sizes together: test_few_that_run_do_not_hide_among_many_that_rest
+  caught  expected moves: no warning: test_wrong_moves_can_be_expected[0.14-0.35]
+  caught  derive: output reused in the check: test_functions_may_reuse_their_output
+  caught  derive: tolerance too wide: test_mixed_steps_show_in_every_precision[FP16 differences]
+  caught  derive: earlier steps mixed in: test_fine_time_stamps_do_not_excuse_mixing[sum-ns]
+  caught  derive: later steps mixed in: test_functions_that_mix_steps_are_refused[1-next]
+  caught  derive: length of a block mixed in: test_functions_that_mix_steps_are_refused[1-length]
+  caught  derive: spread of half a block: test_rounding_is_no_mixing_of_steps
+  caught  cut: name of a link or a dot: test_a_store_of_its_own_keeps_its_name[trial (1)]
+  caught  cut: name of an archive: test_a_store_of_its_own_keeps_its_name[trial (1)]
+  caught  families: old listing: test_families_know_replicas_written_since
+  caught  expected moves: alike on all axes: test_wrong_moves_are_expected_where_they_happen[plane]
+  caught  expected moves: drift taken for spread: test_wrong_moves_are_expected_where_they_happen[drift]
+  caught  expected moves: bound and free ones together: test_wrong_moves_are_expected_where_they_happen[half bound]
+  caught  expected moves: first box for all: test_wrong_moves_in_a_box_that_shrinks
+  caught  S3: listings behind a wrapper: test_what_others_upload_is_seen
+  caught  CF: attribute called dtype, with limits: test_an_attribute_may_be_called_dtype
+  caught  packs: long values out of line: test_every_tensor_lies_in_line
+  caught  packs: mean of overflow is a gap: test_a_mean_that_overflows_both_ways_is_refused
+  caught  packs: earlier format 1 read: test_packs_from_before_the_number_was_reset_are_refused
+* caught  S3: listings of the file system below: test_what_others_upload_is_seen
