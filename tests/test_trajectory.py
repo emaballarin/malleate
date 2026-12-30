@@ -1,6 +1,8 @@
 """Check the trajectory importer on a run from MDAnalysisTests and on our own."""
 
+import math
 import warnings
+from contextlib import nullcontext
 from pathlib import Path
 
 import MDAnalysis as mda
@@ -19,6 +21,7 @@ from malleate.rawstore import arrays
 from malleate.rawstore import new_replica
 from malleate.rawstore import write_array
 from malleate.trajectory import clock_of
+from malleate.trajectory import expected_wrong_moves
 from malleate.trajectory import raw_to_xtc
 from malleate.trajectory import trajectory_to_raw
 from malleate.windowpack import build_pack
@@ -567,3 +570,31 @@ def test_ions_need_no_bonds(tmp_path: Path) -> None:
     with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="ps") as replica:
         trajectory_to_raw(topology, trajectory, replica, selection="all")
     np.testing.assert_allclose(replica["particles/positions"][:], x, atol=0.002)
+
+
+@pytest.mark.parametrize(("spread", "tolerance"), [(0.09, None), (0.14, 0.35), (0.18, 0.2)])
+def test_wrong_moves_can_be_expected(tmp_path: Path, spread: float, tolerance: float | None) -> None:
+    """Molecules that wander at random: how many were followed wrongly can be told from the moves that were stored."""
+    rng, box = np.random.default_rng(11), 5 * SKEWED["dodecahedron"]
+    steps = rng.normal(scale=5 * spread, size=(40, 400, 1, 3))
+    x = rng.random((400, 1, 3)) @ box + np.concatenate([np.zeros((1, 400, 1, 3)), steps.cumsum(0)])
+    x = (x + [[-0.05, 0, 0], [0.05, 0, 0]]).reshape(41, 800, 3)
+    few = pytest.warns(UserWarning, match="moves of molecules are expected") if tolerance else nullcontext()
+    with few:
+        group = import_run(tmp_path, x, np.repeat(box[None], 41, 0), 2)
+    moves = np.diff(group["positions"][:].astype("f8")[:, ::2], axis=0)
+    wrong = (np.abs(moves - np.diff(x[:, ::2], axis=0)) > 0.01).any(2).sum()
+    if tolerance is None:
+        assert wrong == 0 and group.attrs["expected_wrong_moves"] < 0.1
+    else:
+        assert wrong > 20 and abs(group.attrs["expected_wrong_moves"] / wrong - 1) < tolerance
+
+
+def test_few_that_run_do_not_hide_among_many_that_rest() -> None:
+    """Molecules of each size are judged by themselves."""
+    sizes = np.array([3] + [1] * 1000)  # one moves by 0.9 nm per axis and frame in a cube of 5 nm
+    squares = 59 * 3 * np.where(sizes == 3, 0.9, 0.01) ** 2
+    beyond = sum(
+        count * math.erfc(d / 2 / 0.9 / 2**0.5) / 2 for count, d in ((6, 5), (12, 5 * 2**0.5), (8, 5 * 3**0.5))
+    )
+    assert expected_wrong_moves(squares, sizes, 59, 5 * np.eye(3)) == pytest.approx(59 * beyond, rel=1e-9)

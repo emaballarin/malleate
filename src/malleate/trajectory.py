@@ -8,9 +8,10 @@ bit-identical to it:
 - it then takes the periodic image nearest to where it was in the frame before, by the
   mean of its atoms, also of those that are not selected.
 
-Every bond is checked in every frame. Molecules that really move by more than half the
-shortest box vector between two frames may not be followed: see `furthest_move`. A
-trajectory without a box is taken as it is.
+Every bond is checked in every frame. A molecule that really moves by more than half a
+box vector between two frames is followed wrongly, which no file can show: the attribute
+`expected_wrong_moves` estimates how many did. A trajectory without a box is taken as it
+is.
 
 From raw, an .xtc file holds positions, box and time only. It rounds positions to 0.001
 nm and times to FP32, and leaves out velocities, forces and every other variable.
@@ -18,6 +19,7 @@ nm and times to FP32, and leaves out velocities, forces and every other variable
 
 import os
 import tempfile
+import warnings
 from pathlib import Path
 
 import MDAnalysis as mda
@@ -28,6 +30,7 @@ from MDAnalysis.lib.formats.libmdaxdr import XTCFile
 from scipy.sparse import coo_array
 from scipy.sparse.csgraph import breadth_first_order
 from scipy.sparse.csgraph import connected_components
+from scipy.special import erfc
 
 from .rawstore import ArrayWriter
 from .rawstore import mask_of
@@ -197,15 +200,36 @@ def nearest_images(moves: np.ndarray, box: np.ndarray) -> tuple[np.ndarray, floa
     return images, float(rest.max() / shortest)
 
 
-def follow(whole: np.ndarray, before: np.ndarray, molecule: np.ndarray, box: np.ndarray) -> tuple[np.ndarray, float]:
-    """Return the images that bring whole molecules nearest to where they were, and the furthest move.
+def follow(
+    whole: np.ndarray, before: np.ndarray, molecule: np.ndarray, box: np.ndarray
+) -> tuple[np.ndarray, float, np.ndarray]:
+    """Return the images that bring whole molecules nearest to where they were, the furthest move, and all squared.
 
     Positions are in units of the box vectors, and `molecule` numbers the molecule of each
     atom from 0. Molecules move as one, however much they turn or change shape.
     """
     mean = np.stack([np.bincount(molecule, m) for m in (whole - before).T], 1)
-    shifts, furthest = nearest_images(mean / np.bincount(molecule)[:, None], box)
-    return shifts[molecule], furthest
+    mean /= np.bincount(molecule)[:, None]
+    shifts, furthest = nearest_images(mean, box)
+    return shifts[molecule], furthest, np.square((mean - shifts) @ box).sum(1)
+
+
+def expected_wrong_moves(squares: np.ndarray, sizes: np.ndarray, count: int, box: np.ndarray) -> float:
+    """Estimate how many moves were given a wrong image, from how far molecules moved.
+
+    `squares` sums the squared moves of each molecule over `count` moves, and `sizes` tells
+    its number of atoms: those of one size are taken for one kind. A molecule that moves at
+    random, by s per axis, ends beyond the plane half way to a neighbouring image at distance
+    d in Q(d / 2s) of its moves. That was checked with known paths: right to some 10% while
+    fewer than 5% are wrong, and too low beyond, because a move that was mistaken looks short.
+    """
+    kind = np.unique(sizes, return_inverse=True)[1]
+    moves = np.bincount(kind) * count
+    spread = np.sqrt(np.bincount(kind, squares) / (3 * moves))
+    neighbours = np.linalg.norm(np.delete(NEIGHBOURS, 13, 0) @ box, axis=1)
+    with np.errstate(divide="ignore"):  # molecules at rest
+        beyond = erfc(neighbours[:, None] / spread / 8**0.5).sum(0) / 2
+    return float((moves * np.minimum(beyond, 1)).sum())
 
 
 def same_lattice(former: np.ndarray, box: np.ndarray) -> np.ndarray:
@@ -245,7 +269,7 @@ def write_frames(
         members = np.flatnonzero(np.isin(molecule, molecule[atoms.indices]))
         towards, own = np.searchsorted(members, towards[members]), np.searchsorted(members, atoms.indices)
         molecule, ways = np.unique(molecule[members], return_inverse=True)[1], doublings(towards)
-    before, former, furthest = None, None, 0.0
+    before, former, furthest, squares = None, None, 0.0, 0.0
     for n, frame in enumerate(universe.trajectory):
         has = [k for k in UNITS if getattr(frame, f"has_{k}")]
         if has != kept or (frame.dimensions is None) != (boxes is None):
@@ -259,8 +283,8 @@ def write_frames(
             fractions = universe.atoms.positions[members] @ inverse
             images = whole_images(fractions, towards, ways)
             if n:
-                shifts, move = follow(fractions - images, before @ same_lattice(former, box), molecule, box)
-                images, furthest = images + shifts, max(furthest, move)
+                shifts, move, squared = follow(fractions - images, before @ same_lattice(former, box), molecule, box)
+                images, furthest, squares = images + shifts, max(furthest, move), squares + squared
             before, former = fractions - images, box
             images = images[own]
             moved = images.any(1)
@@ -276,6 +300,15 @@ def write_frames(
     if boxes is not None:
         write_array(group, "box", boxes, units="nm")
         group.attrs["furthest_move"] = furthest
+        sizes, mean_box = np.bincount(molecule), boxes.mean(0, dtype="f8")
+        wrong = expected_wrong_moves(squares, sizes, count - 1, mean_box) if count > 1 else 0.0
+        group.attrs["expected_wrong_moves"] = wrong
+        if wrong >= 1:
+            warnings.warn(
+                f"{wrong:.0f} of {len(sizes) * (count - 1)} moves of molecules are expected to have taken a wrong "
+                "image: the frames are too far apart for them. Distances within molecules are not affected",
+                stacklevel=3,
+            )
     return times, steps
 
 

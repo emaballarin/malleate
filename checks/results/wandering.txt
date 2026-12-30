@@ -1,0 +1,17 @@
+rms move per axis, in shortest box vectors; wrong moves in a million, found and expected; furthest_move
+  cube         0.08        0.0        0.0   0.45
+  cube         0.10        1.0        1.7   0.58
+  cube         0.12       86.5       92.6   0.69
+  cube         0.14     1117.0     1062.9   0.74
+  cube         0.16     5307.0     5206.8   0.80
+  cube         0.20    36721.5    34052.5   0.86
+  cube         0.25   130425.8   108998.9   0.86
+  cube         0.35   392252.0   262396.0   0.86
+  dodecahedron 0.08        0.0        0.0   0.46
+  dodecahedron 0.10        3.8        3.4   0.54
+  dodecahedron 0.12      181.0      184.4   0.62
+  dodecahedron 0.14     2017.2     2102.0   0.67
+  dodecahedron 0.16     9635.8    10038.7   0.70
+  dodecahedron 0.20    59986.0    58151.4   0.70
+  dodecahedron 0.25   187947.5   150929.3   0.70
+  dodecahedron 0.35   481364.5   260912.5   0.71
