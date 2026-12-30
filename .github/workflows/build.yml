@@ -31,8 +31,11 @@ jobs:
                   name: malleate-${{ github.sha }}
                   path: dist/*.whl
 
+            # If main and a tag are pushed together, two runs build one version, and GemFury takes it once.
+            # The run of the tag uploads it, since it also makes the release.
             - name: Upload to GemFury
               run: |
+                  if [ "${GITHUB_REF_TYPE}" = branch ] && git describe --tags --exact-match; then exit 0; fi
                   : "${FURY_TOKEN:?secret FURY_TOKEN is not set}" "${FURY_ACCOUNT:?variable FURY_ACCOUNT is not set}"
                   for whl in dist/*.whl; do
                     curl --fail -F package=@"${whl}" -F public=true https://${FURY_TOKEN}@push.fury.io/${FURY_ACCOUNT}/
