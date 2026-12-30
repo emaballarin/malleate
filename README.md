@@ -41,7 +41,7 @@ batch = Windows(pack, ["early"], n=3, lag=10)[[0, 7, 42]]  # .x, .ok, .replica, 
 
 The core (`import malleate`) needs NumPy, Zarr, `numcodecs[pcodec]` and `msgspec`. Each converter brings its own dependency, as an extra: `malleate[simulation]`, `[openmm]`, `[recordings]`, `[s3]`, `[train]`, or `[all]`. From the shell: `malleate show`, `verify`, `archive`, `trajectory` and `time`; without installing, `python -m malleate` with `src` on the path.
 
-`tests/` holds 572 tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
+`tests/` holds 617 tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
 
 ## 1. Which format
 
