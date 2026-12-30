@@ -9,6 +9,9 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 POLARS_MAX_THREADS=2
 unset PYTHONSAFEPATH
+if [ "$(nproc)" -gt 4 ] && command -v taskset >/dev/null; then # leave two threads to whoever works here
+    taskset -cp "0-$(($(nproc) - 3))" $$ >/dev/null
+fi
 if ! command -v gmx >/dev/null && gmx="$(command -v gmx_plumed)"; then
     mkdir "$work/bin" && ln -s "$gmx" "$work/bin/gmx"
     export PATH="$work/bin:$PATH" GMXLIB="${GMXLIB:-$(dirname "$(dirname "$(realpath "$gmx")")")/share/gromacs/top}"

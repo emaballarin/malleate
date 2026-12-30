@@ -1222,6 +1222,8 @@ parser.add_argument("--match", default="", help="only faults whose label has thi
 args = parser.parse_args()
 FAULTS = [fault for fault in FAULTS if args.match in fault[3]]
 print(f"{len(FAULTS)} faults, each in a fresh copy")
+if len(threads := sorted(os.sched_getaffinity(0))) > 4:  # leave two to whoever works here
+    os.sched_setaffinity(0, threads[:-2])
 with ThreadPoolExecutor(args.jobs) as pool:
     for line in pool.map(outcome, FAULTS):
         print(line, flush=True)
