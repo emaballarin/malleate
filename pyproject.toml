@@ -16,11 +16,25 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Physics",
     "Intended Audience :: Science/Research",
+    "Environment :: Console",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.14",
     "License :: OSI Approved :: MIT License",
+    "Typing :: Typed",
+]
+keywords = [
+    "Datasets",
+    "Time Series",
+    "Zarr",
+    "safetensors",
+    "Molecular Dynamics",
+    "GROMACS",
+    "PLUMED",
+    "Robotics",
+    "World Models",
 ]
 dependencies = [
     "msgspec>=0.22",
@@ -36,11 +50,14 @@ simulation = ["MDAnalysis>=2.11", "polars>=2.2"]
 openmm = ["openmm>=8.6"]
 recordings = ["h5py>=3.16", "netCDF4>=1.7.6", "polars>=2.2", "xarray>=2026.9"]
 all = ["malleate[train,s3,simulation,openmm,recordings]"]
-test = ["MDAnalysisTests>=2.11", "pytest>=9.2", "safetensors>=0.8"]
+test = ["MDAnalysisTests>=2.11", "mujoco>=3.17", "pytest>=9.2", "safetensors>=0.8", "torch>=2.15"]
 test-s3 = ["boto3>=1.44", "moto[server]>=5.2"]
 
 [project.scripts]
 malleate = "malleate.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/emaballarin/malleate"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/malleate"]

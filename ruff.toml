@@ -1,5 +1,6 @@
-# The standard configuration, verbatim from ~/formatters/ruff/ebdefault/ruff.toml, plus `extend-exclude`: hatch-vcs writes
-# _version.py at build time, and `respect-gitignore = false` would have it linted.
+# The maintainer's standard configuration, from `~/ruffconfigs/ebdefault/ruff.toml`, with three changes:
+# `extend-exclude`, because hatch-vcs writes _version.py at build time and `respect-gitignore = false` would have it
+# linted; `ignore` by name instead of `F401` and `I001`, which ruff 0.17 reports; and the exceptions per folder.
 
 line-length = 120
 preview = true
@@ -17,7 +18,7 @@ extend-exclude = ["src/malleate/_version.py", "reviews", "HANDOVER.md"]
     preview = true
 
 [lint]
-    ignore = ["F401", "I001"]
+    ignore = ["unused-import", "unsorted-imports"]
     preview = true
     task-tags = ["FIXME", "TODO", "MEMENTO"]
 

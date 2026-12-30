@@ -23,6 +23,7 @@
 | **Other readers of packs** | `safetensors` | 0.8.0 | Programs that do not use `windowpack`, and one test |
 | **Tests** | `pytest` | 9.2.0 | |
 | | `moto[server]`, `boto3` | 5.2.7, 1.44.23 | A local S3 service. `test_s3.py` is skipped without them |
+| | `mujoco`, `torch` | 3.17.0 and 4.2.0; 2.15 and 2.16, on the CPU | The examples in the documents, `test_docs.py` |
 | | `MDAnalysisTests` | 2.11.0 | The sample GROMACS run. Source distribution only, no wheel |
 | **Measurements** | `scipy` | 1.18.1 | `checks/layouts.py` |
 | | `pylance` | 15.0.0 | Lance, imported as `lance`. Brings `pyarrow` |

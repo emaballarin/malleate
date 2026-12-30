@@ -17,7 +17,9 @@ them, and sample random windows in time from memory-mapped packs. Python package
 | `tests/`                         | one file per module, `test_referees.py` against the real programs, `test_docs.py` for the examples                                  |
 | `checks/`, `checks/results/`     | measurement scripts and their output; `checks/faults.py` injects faults one at a time                                               |
 | `reference/`                     | small recordings used by the tests                                                                                                  |
-| `resign.fish`                    | signs the commits of 29/12/2026, which were made unsigned with permission; delete once run                                           |
+| `.github/workflows/`             | `test.yml`: lint and tests; `build.yml`: the wheel, to GemFury, and a GitHub release for a tag `v*`                                 |
+| `.pre-commit-config.yaml`        | hooks, as in the maintainer's other packages; evidence and recordings are left out                                                  |
+| `resign.fish`                    | signs the commits that are not on GitHub yet, made unsigned with permission; delete once run                                        |
 
 ## How to run
 
@@ -26,8 +28,10 @@ them, and sample random windows in time from memory-mapped packs. Python package
   `python -m pytest`. For GROMACS under pytest: a folder on `PATH` where `gmx` links to `/usr/bin/gmx_plumed`, and
   `GMXLIB=/opt/gromacs-plumed/share/gromacs/top`.
 - Faults: `python checks/faults.py --jobs 4`, or `--match WORD`. Every fault must be caught; `ERROR` means its text no longer matches.
-- Lint: `ruff check src tests checks && ruff format --check .`; `ruff.toml` mirrors `~/formatters/ruff/ebdefault`.
-- Version: from git tags, through hatch-vcs. No tag exists yet.
+- Lint: `ruff check . && ruff format --check .`; `ruff.toml` says how it differs from the maintainer's standard one.
+- Version: from git tags such as `v0.0.1`, through hatch-vcs, which writes `src/malleate/_version.py` (not committed). No tag exists yet.
+- Releases: wheels to GemFury (`https://fury.ballarin.cc/pypi`), publicly, **on every push to `main`** and for every tag `v*`, which also
+  makes a GitHub release. Nothing goes to PyPI. The workflow needs the secret `FURY_TOKEN` and the variable `FURY_ACCOUNT`.
 
 ## Conventions
 

@@ -1,5 +1,7 @@
 # malleate
 
+🔨 A hammer to make all my data look like nails. Maybe also yours.
+
 30/12/2026, pack format 1. Array datasets for research: molecular dynamics, robots, sensors, weather. Record or import runs, reshape them, and draw random training windows. This file says how the data are stored and why, with the measurements behind each choice.
 
 **In one line:** Zarr v3 is the raw archive and the interchange format, local or on S3. Safetensors is the memory-mapped training copy. Windows are indices computed on the fly, never stored.
@@ -42,6 +44,34 @@ batch = Windows(pack, ["early"], n=3, lag=10)[[0, 7, 42]]  # .x, .ok, .replica, 
 The core (`import malleate`) needs NumPy, Zarr, `numcodecs[pcodec]` and `msgspec`. Each converter brings its own dependency, as an extra: `malleate[simulation]`, `[openmm]`, `[recordings]`, `[s3]`, `[train]`, or `[all]`. From the shell: `malleate show`, `verify`, `archive`, `trajectory` and `time`; without installing, `python -m malleate` with `src` on the path.
 
 `tests/` holds 621 tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
+
+## Install
+
+Wheels are published to GemFury, **not** to PyPI:
+
+```sh
+pip install --extra-index-url https://fury.ballarin.cc/pypi "malleate[all]"
+```
+
+or, with `uv`:
+
+```toml
+[[tool.uv.index]]
+name = "fury-ballarin"
+url = "https://fury.ballarin.cc/pypi"
+
+[tool.uv.sources]
+malleate = { index = "fury-ballarin" }
+```
+
+Without `[all]`, or with some of the extras above, less is installed. Python 3.14.11 or later is needed. To work on the package itself:
+
+```sh
+git clone https://github.com/emaballarin/malleate.git && cd malleate
+pip install -e ".[all,test,test-s3]"
+pre-commit install
+pytest
+```
 
 ## 1. Which format
 
