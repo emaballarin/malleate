@@ -1,6 +1,6 @@
 # Simulation data: GROMACS, PLUMED and the rest
 
-30/12/2026. How the files of an atomistic simulation enter and leave the array-data formats of `README.md`. The rules were checked against the source of GROMACS and PLUMED, and against the programs themselves (GROMACS 2026.3 and 2026.4, PLUMED 2.10.3, mlcolvar 1.3.1). OpenMM runs go into raw as they are computed: `DATASETS.md`.
+31/12/2026. How the files of an atomistic simulation enter and leave the array-data formats of `SPECIFICATION.md`. The rules were checked against the source of GROMACS and PLUMED, and against the programs themselves (GROMACS 2026.3 and 2026.4, PLUMED 2.10.3, mlcolvar 1.3.1). OpenMM runs go into raw as they are computed: `DATASETS.md`.
 
 **In one line:** the files that defined a run are kept byte for byte, its outputs become arrays on one clock, and data leaves as a PLUMED COLVAR file (variables) or an `.xtc` file (atoms).
 
@@ -59,7 +59,7 @@ water1/                    dt 0.02, dt_unit ps
 - **The base step** is the longest one that all outputs share. The configurations give it, as above. Each importer places its file on that clock and refuses a file that does not fit, so a wrong `dt` cannot pass. The exception is a trajectory whose FP32 times are too coarse to tell, late in a long run: pass `timestep`.
 - **A run that does not start at time 0** needs `t0=`, the time of step 0.
 - **Straight to safetensors** means a raw store in memory: pass `zarr.open_group(zarr.storage.MemoryStore(), mode="a")` in place of the path, then `build_pack`. There is no second route, because the checks live in the first.
-- **Splits** stay lists of replicas (`Splits`, section 2 of `README.md`). Runs that continue one another belong to the same list.
+- **Splits** stay lists of replicas (`Splits`, section 2 of `SPECIFICATION.md`). Runs that continue one another belong to the same list: `new_replica(..., continues="run-0")` notes it, and `families` goes by that.
 - **Biased runs** do not sample the unbiased dynamics. Import the bias columns, such as `r.bias`, and do not mix biased and unbiased runs by accident.
 
 **The alignment is physical, not assumed.** In the reference run, a distance computed from the stored positions agrees with the one that PLUMED printed at the same step within 0.0011 nm for the `.xtc`, which is its rounding, and in all six printed decimals for the `.trr`. One frame off, they differ by up to 0.156 and 0.198 nm.
@@ -171,7 +171,8 @@ Size on disk, in bytes per atom per frame, from an adenylate kinase run (47,681 
 
 These are positions as the `.xtc` holds them. Making them continuous costs space where many atoms cross: in the reference run, all water, 5.18 against 4.11 bytes.
 
-- **Rounding is harmless.** The `.xtc` error is 0.000289 nm RMS, exactly 0.001/√12. FP64 adds nothing.
+- **Rounding is harmless in size,** but not for the torsions of small molecules. At GROMACS's default the error of an `.xtc` is 0.000289 nm RMS, exactly 0.001/√12, and FP64 adds nothing. That moves a backbone torsion by 0.3 to 0.5° RMS, and now and then by more than 1°. Where that matters, set `compressed-x-precision = 100000` in the `.mdp`, for a hundredth of it and, in a molecule of 22 atoms, a third more space, or record with OpenMM, which rounds nothing.
+- **The attribute `precision`** of positions from an `.xtc` says how they were rounded, in units per nm: 1000 by default. In a file of several it is the lowest. Positions from a `.trr`, or of up to 9 atoms, are not rounded, and have none.
 - **Water is often stripped** from the `.xtc` but not from the `.tpr`. Matching them needs a reduced topology (`gmx convert-tpr`).
 - **Velocities cannot be recovered by differencing.** Frames are typically 1 to 100 ps apart, while the fastest bonds vibrate in about 10 fs.
 - **Short lags are biased.** Positions of the protein alone are a projection of the full state, so they carry memory. It fades as the lag grows.
@@ -183,7 +184,7 @@ Two formats hand data, or a model's output, to simulation people. They divide th
 | | Holds | Loses | For |
 |---|---|---|---|
 | **COLVAR** | Any variable over time, as named columns, with periodic ranges | Units and other attributes. Numbers read back exactly | Collective variables, descriptors, predictions of them |
-| **`.xtc`**, with a `.gro` | Positions, box | Digits beyond 0.001 nm, and every other variable | Atoms: viewers, analysis, PLUMED |
+| **`.xtc`**, with a `.gro` | Positions, box | Digits beyond 0.001 nm, or a finer `precision`, and every other variable | Atoms: viewers, analysis, PLUMED |
 
 - **COLVAR first,** for three reasons. These people already load it: the surveyed archive holds 16 such files. It fits: its periodic domain is our `range`. And its grammar is three rules, checked against PLUMED itself.
 - **`.xtc` for atoms,** although it was not among the surveyed files. COLVAR is text and suits up to some hundreds of columns. Every tool of the field reads `.xtc`.
@@ -216,9 +217,11 @@ raw_to_xtc(replica, "out.xtc", timestep=step)  # writes out.gro and out.xtc
 - **The `.gro` file** holds the first frame and names the atoms, which an `.xtc` cannot. Viewers need the pair, above all when only a selection was imported. It is left out if the replica's topology does not describe these atoms.
 - **Any positions in nm** can be written: `positions="model/positions"` for a prediction. A `box` beside them is used; without one, the file has none.
 - **Rounding** is at most 0.0005 nm per component, plus that of FP32, which adds 0.00005 near 999 nm. It happens once. Importing the result and writing it again gives the same bytes.
+- **`precision=100_000`** rounds to 0.00001 nm instead. Any number of units per nm up to 1,000,000 will do, and every reader takes it from the file. For alanine dipeptide, 1000, 100,000 and 1,000,000 take 7.8, 10.3 and 11.6 bytes per atom per frame, of the 12 of FP32. The `.gro` keeps its 0.001 nm.
 - **Molecules stay whole and continuous,** so they may leave the box. `gmx trjconv -pbc mol` puts them back for viewing.
 - **Frames carry their time** in ps, as FP32, and a step number: of the MD run if `timestep` is given, else of the replica.
-- **Refused:** gaps, values that are not finite, units other than nm, also of the box, and anything beyond 999 nm. A `.gro` has no room there, and from some 3000 nm on the library wrote garbage without an error.
+- **Refused:** gaps, values that are not finite, units other than nm, also of the box, and anything beyond 999 nm, where a `.gro` has no room.
+- **Refused as well: frames in which every atom is far from the one before it,** by more than 2,600,000 units: 2,600 nm at a precision of 1000, but 2.6 nm at 1,000,000, as for ions, or for one atom per residue in another order than that of the chain. MDAnalysis, which writes the file, garbles them without an error, by thousands of nm. GROMACS does not, and what it wrote is read rightly (`checks/results/xtc_limits.txt`). A finer precision than 1,000,000 would not fit into the format's 32 bits, and end the process.
 - **Left out:** velocities, forces and every other variable.
 
 The referees agree. `gmx check` and `gmx dump` read the steps, times and positions that were written. `grompp` prepares a run from the `.gro`, with every atom name matching. PLUMED computes the same variables from the returned trajectory as from the original.

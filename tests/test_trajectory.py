@@ -23,6 +23,7 @@ from malleate.rawstore import write_array
 from malleate.trajectory import clock_of
 from malleate.trajectory import expected_wrong_moves
 from malleate.trajectory import follow
+from malleate.trajectory import precision_of
 from malleate.trajectory import raw_to_xtc
 from malleate.trajectory import trajectory_to_raw
 from malleate.windowpack import build_pack
@@ -649,3 +650,65 @@ def test_few_that_run_do_not_hide_among_many_that_rest() -> None:
     )
     told = expected_wrong_moves(np.zeros((1001, 3)), outer, sizes, 59, np.repeat(5 * np.eye(3)[None], 60, 0))
     assert told == pytest.approx(59 * beyond, rel=1e-9)
+
+
+@pytest.mark.parametrize("precision", [100, 1000, 123_456, 1e6])
+def test_a_precision_of_ones_choice(tmp_path: Path, precision: float) -> None:
+    """Positions are rounded to it, whole and in a skewed box, and an import notes it, also of the coarsest frame."""
+    with new_replica(tmp_path / "raw", "r", dt=0.02, dt_unit="ps") as replica:
+        trajectory_to_raw(RUN / "md.tpr", RUN / "md.trr", replica, selection="all")
+    assert "precision" not in replica["particles/positions"].attrs  # FP32, as they come
+    raw_to_xtc(replica, tmp_path / "a.xtc", precision=precision)
+    with new_replica(tmp_path / "raw", "again", dt=0.02, dt_unit="ps") as again:
+        trajectory_to_raw(RUN / "md.tpr", tmp_path / "a.xtc", again, selection="all")
+    x, y = (r["particles/positions"] for r in (replica, again))
+    assert y.attrs["precision"] == precision
+    error = np.abs(y[:].astype("f8") - x[:]).max()
+    assert 0.4 / precision < error < 0.5 / precision + 2 * np.spacing(np.abs(x[:]).max())
+    if precision == 1000:
+        raw_to_xtc(replica, tmp_path / "b.xtc")
+        assert (tmp_path / "a.xtc").read_bytes() == (tmp_path / "b.xtc").read_bytes()
+
+
+def test_the_coarsest_frame_tells_the_precision(tmp_path: Path) -> None:
+    """Files can be joined from frames of any; up to 9 atoms are not rounded, and have none."""
+    x = np.random.default_rng(0).normal(size=(4, 663, 3)).astype("f4")
+    for name, precision in (("a", 1e5), ("b", 1e3), ("c", 1e4)):
+        with XTCFile(str(tmp_path / f"{name}.xtc"), "w") as f:
+            f.write(x[0], np.zeros((3, 3), "f4"), "abc".index(name), "abc".index(name), precision)
+    (tmp_path / "all.xtc").write_bytes(b"".join((tmp_path / f"{name}.xtc").read_bytes() for name in "abc"))
+    with new_replica(tmp_path / "raw", "r", dt=1, dt_unit="ps") as replica:
+        trajectory_to_raw(RUN / "md.tpr", tmp_path / "all.xtc", replica, selection="all")
+    assert replica["particles/positions"].attrs["precision"] == 1e3
+    few = predicted(tmp_path / "few", x[:, :9], dt=1, dt_unit="ps")
+    raw_to_xtc(few, tmp_path / "few.xtc", positions="m/x", precision=10)
+    with XTCFile(str(tmp_path / "few.xtc")) as f:
+        np.testing.assert_array_equal(np.stack([frame.x for frame in f]), x[:, :9])
+    assert precision_of(tmp_path / "few.xtc") is None
+
+
+def test_frames_that_an_xtc_would_garble_are_refused(tmp_path: Path) -> None:
+    """Where no atom is near the one before it, the writer reads past the end of a table, and nothing says so."""
+    ions = np.random.default_rng(0).permutation(np.stack(np.meshgrid(*[np.arange(3.0) * 4] * 3), -1).reshape(-1, 3))
+    replica = predicted(tmp_path / "a", np.stack([ions] * 3), dt=1, dt_unit="ps")
+    for precision, fine in ((1e3, True), (6e5, True), (1e6, False)):
+        target = tmp_path / f"{precision:.0f}.xtc"
+        if fine:
+            raw_to_xtc(replica, target, positions="m/x", precision=precision)
+            with XTCFile(str(target)) as f:
+                assert all(np.abs(frame.x - ions).max() < 1 / precision for frame in f)
+        else:
+            with pytest.raises(ValueError, match="frame 0: .* would garble .* lower precision"):
+                raw_to_xtc(replica, target, positions="m/x", precision=precision)
+            assert not target.exists()
+    for precision in (0, -1000, np.nan, np.inf, 1_000_001):
+        with pytest.raises(ValueError, match="precision must be"):
+            raw_to_xtc(replica, tmp_path / "bad.xtc", positions="m/x", precision=precision)
+    far = np.full((3, 12, 3), 998.0)
+    far[:, ::2] *= -1  # neighbours further apart than the format can tell, at the usual precision as well
+    with pytest.raises(ValueError, match="would garble"):
+        raw_to_xtc(predicted(tmp_path / "b", far, dt=1, dt_unit="ps"), tmp_path / "far.xtc", positions="m/x")
+    far[:, 1] = far[:, 0]  # two neighbours close to each other are enough, up to the end of what is allowed
+    raw_to_xtc(predicted(tmp_path / "c", far, dt=1, dt_unit="ps"), tmp_path / "x.xtc", positions="m/x", precision=1e6)
+    with XTCFile(str(tmp_path / "x.xtc")) as f:
+        np.testing.assert_allclose(f.read().x, far[0], atol=1e-4)

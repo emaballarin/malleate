@@ -225,6 +225,19 @@ def test_gromacs_reads_our_xtc(returned) -> None:
 
 
 @needs["gmx"]
+def test_gromacs_reads_a_finer_xtc(tmp_path: Path) -> None:
+    """At a precision of 100,000, `gmx dump` prints positions a hundred times closer than an .xtc has by default."""
+    with new_replica(tmp_path / "raw", "a", dt=0.02, dt_unit="ps") as replica:
+        trajectory_to_raw(RUN / "md.tpr", RUN / "md.trr", replica, selection="all")
+    trajectory = raw_to_xtc(replica, tmp_path / "fine.xtc", precision=1e5)[1]
+    text = subprocess.run(["gmx", "dump", "-f", trajectory], capture_output=True, text=True, check=True).stdout
+    assert set(re.findall(r"prec= *(\S+)", text)) == {"100000"}
+    want = replica["particles/positions"][:]
+    x = np.array([row.split(",") for row in re.findall(r"\bx\[ *\d+\]=\{(.*)\}", text)], "f8").reshape(want.shape)
+    np.testing.assert_allclose(x, want, atol=1.1e-5)  # it prints 6 digits
+
+
+@needs["gmx"]
 def test_grompp_takes_our_gro(tmp_path: Path, returned) -> None:
     """GROMACS prepares a run from our structure, and every atom name matches."""
     structure, *_ = returned

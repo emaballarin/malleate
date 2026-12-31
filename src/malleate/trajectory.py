@@ -13,8 +13,9 @@ box vector between two frames is followed wrongly, which no file can show: the a
 `expected_wrong_moves` estimates how many did. A trajectory without a box is taken as it
 is.
 
-From raw, an .xtc file holds positions, box and time only. It rounds positions to 0.001
-nm and times to FP32, and leaves out velocities, forces and every other variable.
+From raw, an .xtc file holds positions, box and time only. It rounds positions, to 0.001
+nm unless told otherwise, and times to FP32, and leaves out velocities, forces and every
+other variable.
 """
 
 import os
@@ -43,7 +44,9 @@ from .topology import write_atoms
 
 UNITS = {"positions": "nm", "velocities": "nm/ps", "forces": "kJ/(mol nm)"}
 LONG = 400  # moves of one molecule that tell how far it goes: with 100, the estimate is half too high
-FAR = 999  # nm. A .gro has no room beyond, and an .xtc garbles frames from some 3000 nm on
+FAR = 999  # nm. A .gro has no room beyond
+FINEST = 1e6  # units per nm: a frame of 2 * FAR at a finer one overflows 32 bits, which ends the process
+APART = 2.6e6  # units, |x| + |y| + |z|, between atoms that follow one another: see `check_neighbours`
 NEIGHBOURS = np.stack(np.meshgrid(*[[-1, 0, 1]] * 3, indexing="ij"), -1).reshape(-1, 3)
 
 
@@ -58,7 +61,8 @@ def trajectory_to_raw(
     """Add an .xtc or .trr file to an open replica, on the replica's clock.
 
     Writes `particles/positions`, `box` if there is one, `velocities` and `forces` if
-    every frame has them, and a static `topology`. Long runs store times too coarsely
+    every frame has them, and a static `topology`. The attribute `precision` of positions
+    from an .xtc says in how many parts of a nm they came. Long runs store times too coarsely
     for a fine clock: `timestep`, the MD step in ps, then gives exact times from step
     numbers.
     """
@@ -74,6 +78,22 @@ def trajectory_to_raw(
     t0 = replica.attrs.get("t0", 0.0) * PICOSECONDS.get(replica.attrs["dt_unit"], 1)
     times, resolution = clock_of(*write_frames(group, universe, atoms, topology), timestep, t0)
     group.update_attributes(place_on_clock(replica, times, "ps", resolution))
+    if universe.trajectory.format == "XTC" and (precision := precision_of(trajectory)) is not None:
+        group["positions"].update_attributes({"precision": precision})
+
+
+def precision_of(trajectory: str | Path) -> float | None:
+    """Return the units per nm that an .xtc file rounds to, those of its coarsest frame, or None if it does not.
+
+    Every frame has its own. Frames of up to 9 atoms hold FP32, and none.
+    """
+    with XTCFile(str(trajectory)) as f:
+        starts, few = f.offsets, f.n_atoms <= 9
+    if few:
+        return None
+    # a frame begins with 4 numbers, 9 of the box, and the number of atoms again, in 4 bytes each
+    data = np.memmap(trajectory, "u1", "r")
+    return float(data[np.asarray(starts, "i8")[:, None] + np.arange(56, 60)].view(">f4").min())
 
 
 def clock_of(times: np.ndarray, steps: np.ndarray, timestep: float | None, t0: float = 0.0) -> tuple[np.ndarray, float]:
@@ -339,15 +359,20 @@ def raw_to_xtc(
     *,
     positions: str = "particles/positions",
     timestep: float | None = None,
+    precision: float = 1000,
 ) -> list[Path]:
     """Write positions as an .xtc file, and the first frame as a .gro file beside it.
 
     The .gro file names the atoms, which an .xtc cannot, and viewers need it. It is left
     out if the replica has no topology for these atoms. Molecules stay whole and
     continuous, so they may leave the box. Frames are numbered in steps of the replica,
-    or of `timestep`, the MD step in ps. Returns the files written, and overwrites none.
+    or of `timestep`, the MD step in ps. Positions are rounded to 1 / `precision` nm; that of
+    GROMACS is 1000 by default. The .gro file always has 0.001 nm. Returns the files written,
+    and overwrites none.
     """
     target, x = Path(target), replica[positions]
+    if not 0 < precision <= FINEST:
+        raise ValueError(f"precision must be positive and at most {FINEST:.0f} units per nm, got {precision}")
     if target.suffix != ".xtc":
         raise ValueError(f"{target} must end in .xtc")
     if x.shape[2:] != (3,) or x.attrs.get("units") != "nm":
@@ -377,11 +402,28 @@ def raw_to_xtc(
                 if n == 0 and len(drafts) > 1:
                     drafts[0].write_text(gro(replica["topology"], block[0], boxes[0]))
                 for frame, box in zip(block.astype("f4"), boxes, strict=True):
-                    f.write(frame, box, int(steps[n]), float(times[n]), 1000.0)
+                    check_neighbours(frame, precision, f"{x.path}, frame {n}")
+                    f.write(frame, box, int(steps[n]), float(times[n]), precision)
                     n += 1
         for draft, output in zip(drafts, outputs, strict=True):
             os.link(draft, output)
     return outputs
+
+
+def check_neighbours(frame: np.ndarray, precision: float, name: str) -> None:
+    """Refuse a frame that the writer of MDAnalysis garbles, because each atom is far from the one before it.
+
+    It looks the least distance between such neighbours up in a table, and beyond 2,642,245 units
+    reads past the end of it. Atoms of a molecule are close enough. Ions, or one atom per
+    residue, may not be. GROMACS writes such frames rightly, and those are also read rightly.
+    """
+    if len(frame) <= 9:  # stored as they are
+        return
+    if np.abs(np.diff(frame, axis=0)).sum(1).min() * precision > APART:
+        raise ValueError(
+            f"{name}: no atom is within {APART / precision:.3g} nm of the one before it, and "
+            f"MDAnalysis would garble it at a precision of {precision:g}: choose a lower precision"
+        )
 
 
 def frame_labels(
