@@ -1,6 +1,6 @@
 # Making and reshaping datasets: record, cut, derive, copy, split
 
-30/12/2026. What happens to a dataset between its source and its packs. `README.md` defines the stores and packs used here, `SIMULATION.md` and `SENSORS.md` the files that come in.
+31/12/2026. What happens to a dataset between its source and its packs. `SPECIFICATION.md` defines the stores and packs used here, `SIMULATION.md` and `SENSORS.md` the files that come in.
 
 **In one line:** record or import a run into a replica, derive what the model needs, cut the run into pieces, split the pieces, pack.
 
@@ -42,7 +42,7 @@ for episode in range(6):
 - **A NaN stops the recording,** as a diverged run. There is no way to mark a gap here: import a file that has gaps through `SENSORS.md`.
 - **Slower signals** get a recorder on another group, with `every=10`.
 - **Long recordings:** pass `steps=`, the number of steps to come, and they are written as they arrive. Otherwise they stay in memory until the end.
-- **Arrays that are ready** need no recorder: `write_array`, section 2 of `README.md`.
+- **Arrays that are ready** need no recorder: `write_array`, section 2 of `SPECIFICATION.md`.
 
 ### OpenMM
 
@@ -67,6 +67,10 @@ simulation.context.setPositions([[0, 0, 0], [0.15, 0, 0]])
 
 with new_replica("dimer.zarr", "run", dt=0.1, dt_unit="ps", system="dimer") as replica:
     openmm_to_raw(simulation, replica, frames=2000, every=50)
+
+simulation.step(50)  # it goes on, in another replica
+with new_replica("dimer.zarr", "run-more", dt=0.1, dt_unit="ps", t0=200, continues="run") as replica:
+    openmm_to_raw(simulation, replica, frames=500, every=50)
 ```
 
 ```
@@ -74,14 +78,62 @@ run/                       dt 0.1, dt_unit ps
   particles/               positions (nm); box (nm) if periodic; velocities, forces on request
   energies/                potential, kinetic (kJ/mol), of the whole system
   topology/                bonds, masses, charges, resids, as from a .tpr
+  openmm/                  system.xml, integrator.xml, state.xml; version, platform, precision
 ```
 
+What defined the run is kept in the group `openmm`: the system with every force, the integrator, and the state of the first frame, and as attributes the version, the platform and its precision. That is enough to set the run up again, not to repeat it to the bit, which OpenMM does not promise:
+
+```python
+from malleate import read_file
+
+kept = replica["openmm"]
+parts = [openmm.XmlSerializer.deserialize(read_file(kept[f"{k}.xml"]).decode()) for k in ("system", "integrator")]
+again = openmm.Context(*parts, platform)
+again.setState(openmm.XmlSerializer.deserialize(read_file(kept["state.xml"]).decode()))
+```
+
+- **The system is taken as the `Simulation` has it,** here and in the check of copies below. Parameters of a force that were changed without `updateParametersInContext` are in the file, though the run did not have them.
+- **A seed of 0** is OpenMM's default, and means that it draws one, which it does not tell. A warning says so: set one, as above.
+- **`inputs=False`** leaves the three files and that warning out, as for very large systems. What OpenMM cannot write, such as a `PythonForce` that cannot be pickled, is left out with a warning.
 - **The clock is checked before the first step,** so a wrong `dt` costs no simulation. The first frame is the state as it is, and `t0` must be the simulation's time at that moment, to 1% of an MD step: OpenMM's clock is a sum that rounds, so 700 ps may read 699.999999997.
 - **Positions are continuous** in time as OpenMM hands them out, also across the box, on all four of its platforms. They are not rounded to 0.001 nm as in an `.xtc`. Molecules are whole if they were at the start.
 - **Velocities lag.** OpenMM's leapfrog integrators (Verlet, Langevin, LangevinMiddle, Nosé–Hoover) hold them half an MD step before the positions. The attribute `behind` says so, in ps.
 - **`atoms=`** stores some of the atoms, with the bonds among them.
-- **Long runs go in parts,** one replica each, because a killed process loses the replica that it was writing. Between two parts, take `every` steps, and pass the new time as `t0`. To be able to restart, call `simulation.saveState("state.xml")` and keep the file with `write_file(replica.create_group("inputs"), "state.xml")`. The parts belong to one family, which you have to say: section 4.
+- **Long runs go in parts,** one replica each, because a killed process loses the replica that it was writing. Between two parts, take `every` steps, and pass the new time as `t0` and the part before as `continues`. A part that starts before the other ends is refused, and one that leaves another gap than `every` steps gets a warning. To be able to restart, call `simulation.saveState("end.xml")` and keep the file with `write_file(replica.create_group("inputs"), "end.xml")`.
 - **`raw_to_xtc`** writes such a replica for viewers, with its `.gro` file.
+
+### Many copies at once
+
+One small molecule leaves a GPU idle. Many in one system, which do not act on one another, fill it, and each is a trajectory of its own:
+
+```python
+topology, system = app.Topology(), openmm.System()
+chain, spring = topology.addChain(), openmm.HarmonicBondForce()
+for _ in range(16):
+    residue = topology.addResidue("DIM", chain)
+    topology.addBond(*[topology.addAtom(name, app.element.carbon, residue) for name in ("C1", "C2")])
+    spring.addBond(system.addParticle(12), system.addParticle(12), 0.15, 1e4)
+system.addForce(spring)
+integrator = openmm.LangevinMiddleIntegrator(300, 1, 0.002)
+integrator.setRandomNumberSeed(int(rng.integers(1, 2**31)))
+many = app.Simulation(topology, system, integrator, platform)
+
+for part in ("train", "test"):  # copies of one run stay on one side of a split
+    way = rng.normal(size=(16, 3))  # each run starts from places of its own, or the second would go on from the first
+    ends = np.stack([0 * way, 0.15 * way / np.linalg.norm(way, axis=1, keepdims=True)], 1)
+    many.context.setTime(0)
+    many.context.setPositions(ends.reshape(-1, 3))
+    many.context.setVelocitiesToTemperature(300, int(rng.integers(1, 2**31)))
+    with new_replica("dimers.zarr", part, dt=0.1, dt_unit="ps") as replica:
+        openmm_to_raw(many, replica, frames=100, every=50, copies=16)  # (time, copy, atom, xyz)
+```
+
+- **Equal, one after the other, and apart:** `copies=16` checks names, masses, bonds and constraints, and then the forces, in trial places from which the run is brought back as it was: equal copies feel the same in the same place and shape, and copies that do not act on one another feel nothing when others move. The trials run in FP64 on OpenMM's platform `Reference`, whichever runs the simulation: some 1 s for 7,000 chains of 4 beads, or for 40 dipeptides of 22 atoms with all pairs between them excluded. A nonbonded force needs exclusions, or interaction groups, for that. A tether of each copy to a place of its own is refused as well.
+- **What the trials do not show:** a force that acts only beyond some 20 nm, in shapes other than those at the start, swollen, shrunk or sheared by up to 40%, or once a parameter changes, such as the weight of a bias that is 0 at the start; and a force below a millionth of a kJ/(mol nm), or a billionth of the largest on the same copy. A `PythonForce` is called for the trials as well.
+- **What no force shows:** some parts of a simulation act on all copies together. A warning names a thermostat of Nosé and Hoover, a barostat, the integrators `DPDIntegrator` and `QTBIntegrator`, any `CustomIntegrator` that sums over all particles or uses the energy, and `CMMotionRemover`, which `ForceField.createSystem` adds unless `removeCMMotion=False`. It does not see a `CustomIntegrator` that treats copies differently, such as by a temperature for each.
+- **The topology** is that of one copy, `atoms=` counts within one, and the energies are those of the whole system.
+- **For a viewer,** take one copy out: `derive(run, "third/positions", lambda x: x[:, 2], ["particles/positions"], dimensions=("time", "atom", "xyz"), units="nm")`, and `raw_to_xtc(run, "third.xtc", positions="third/positions")`.
+- **Windows** of single copies: `over="copy"`, section 5.
 
 ## 2. Derive
 
@@ -142,7 +194,7 @@ cut(run, "pieces.zarr", pieces)
 - **`(0, None)` copies a replica:** the same seals, attributes and packs. `fingerprint` gives one digest for all its arrays, equal for equal data wherever it is stored.
 - **For other people's tools,** `cut(run, "public.zarr", {"run": (0, None)}, portable=True)` writes byte shuffle and Zstd, which other Zarr libraries read, instead of `PCodec`. On MD positions that takes 2.0 to 2.4 times the space.
 - **Coarser in time** is not a cut: `build_pack(every=...)`, then `pack_to_raw`.
-- **Joining** is not offered. Two runs that continue one another stay two replicas of one family.
+- **Joining** is not offered. Two runs that continue one another stay two replicas of one family, by `continues`.
 
 ## 4. Split
 
@@ -159,7 +211,7 @@ assert from_json(Path("splits.json").read_bytes()) == splits
 ordered = Splits(train=("run-0", "run-1"), eval=("run-2",), test=("run-3",))
 ```
 
-- **Families stay together.** `family=` is a function that names what replicas share. `families(store)` gives the run that each was cut from, by its notes, also after a detour through a pack. **Without it, a store that holds a run beside its pieces is split across them,** and training sees the steps of the test set. Pass a function of your own for what the store cannot know, such as runs that continue one another: `lambda name: name.rpartition("-")[0]`.
+- **Families stay together.** `family=` is a function that names what replicas share. `families(store)` gives the run that each was cut from, or that it continues, by its notes, also after a detour through a pack. **Without it, a store that holds a run beside its pieces is split across them,** and training sees the steps of the test set. So is one that holds parts of a run that were not written with `continues`: add it as an attribute, or pass a function of your own, as for anything else that the store cannot know: `lambda name: name.rpartition("-")[0]`.
 - **Fractions** are of families, not of steps.
 - **Pieces of one long run** have no independent family to go to. Split them in time, as in `ordered`, with a gap between them. One of several times the slowest correlation time makes them nearly independent; a random split of adjacent pieces does not.
 - **The generator** is an argument without a default. Log its seed.
@@ -174,6 +226,16 @@ train = Windows(pack, ordered.train, n=2, lag=5)
 batch = train[rng.integers(len(train), size=64)]
 batch.x["particles/centred"].shape  # (64, 2, 2, 3): windows, steps, atoms, xyz
 mean, std = statistics(pack, ordered.train)["particles/length"]
+```
+
+**Of many copies, one at a time:** `over` names their axis. Each index is then a copy and a start.
+
+```python
+dimers = build_pack("dimers.zarr", "packs", ["particles/positions"])
+one = Windows(dimers, ["train"], n=2, lag=5, over="copy")
+pairs = one[rng.integers(len(one), size=64)]
+pairs.x["particles/positions"].shape  # (64, 2, 2, 3): windows, steps, atoms, xyz
+mean_of_one, std_of_one = statistics(dimers, ["train"], over="copy")["particles/positions"]  # (2, 3)
 ```
 
 **In PyTorch:** a sampler that yields lists of indices, and no collation.

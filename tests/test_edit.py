@@ -89,8 +89,7 @@ def test_a_piece_packs_as_its_parent(tmp_path: Path, seed: int) -> None:
     assert len(b.start) > 3
     for name in a.x:
         np.testing.assert_array_equal(b.x[name], a.x[name][inside])
-        if a.ok is not None:
-            np.testing.assert_array_equal(b.ok[name], a.ok[name][inside])
+        np.testing.assert_array_equal(b.ok[name], a.ok[name][inside])
     piece = zarr.open_group(tmp_path / "raw", mode="r")["piece"]
     assert piece.attrs.get("t0", 0.0) == (t0 or 0.0) + start * 0.5
     assert piece.attrs["cut_from"] == {
@@ -651,3 +650,39 @@ def test_a_short_last_block_is_not_held_against_a_function(tmp_path: Path, monke
         return (np.random.default_rng(len(x)).normal(size=(len(x), 1)) * 1e-6).astype("f4")
 
     derive(replica, "g/y", rounded, ["g/x"])
+
+
+def test_runs_that_continue_one_another_are_one_family(tmp_path: Path) -> None:
+    """The parts of a run stay together, wherever their pieces and packs go, and whichever part is there."""
+    raw = zarr.open_group(tmp_path / "raw", mode="a")
+    for run in "ab":
+        for k in range(3):
+            before = {"continues": f"{run}{k - 1}"} if k else {}
+            with new_replica(raw, f"{run}{k}", dt=1, dt_unit="s", t0=9 * k, **before) as replica:
+                write_array(replica.create_group("g"), "x", np.arange(9.0))
+            cut(replica, tmp_path / "pieces", {f"{run}{k}-early": (0, 4), f"{run}{k}-late": (5, None)})
+            cut(zarr.open_group(tmp_path / f"raw/{run}{k}"), tmp_path / "alone", {f"{run}{k}": (0, 4)})
+    assert raw["a2"].attrs["continues"] == {"replica": "a1", "run": "a0"}
+    for run in "ab":  # a store that lacks the middle part, and one that lacks the first
+        cut(raw[f"{run}0"], tmp_path / "ends", {f"{run}0-x": (0, 4)})
+        cut(raw[f"{run}2"], tmp_path / "ends", {f"{run}2-x": (0, 4)})
+    pack_to_raw(build_pack(raw, tmp_path / "packs", ["g/x"]), tmp_path / "back")
+    pack_to_raw(build_pack(tmp_path / "pieces", tmp_path / "packs", ["g/x"], every=2), tmp_path / "coarse")
+    for name in ("raw", "pieces", "alone", "ends", "back", "coarse"):
+        root = open_raw(tmp_path / name)
+        assert {(k[0], families(root)(k)) for k in root.group_keys()} == {("a", "a0"), ("b", "b0")}, name
+
+
+def test_a_note_made_by_hand_counts_as_well(tmp_path: Path) -> None:
+    """`continues` was an attribute like any other before it had a meaning; the parts may come in any order."""
+    raw = zarr.open_group(tmp_path / "raw", mode="a")
+    for name, attributes in {"z": {}, "m": {"continues": "z"}, "c": {}, "other": {"continues": True}}.items():
+        with new_replica(raw, name, dt=1, dt_unit="s") as replica:
+            write_array(replica, "x", np.arange(9.0))
+        replica.update_attributes(attributes)
+    zarr.open_group(tmp_path / "raw")["c"].update_attributes({"continues": "m"})
+    cut(zarr.open_group(tmp_path / "raw")["c"], raw, {"piece": (0, 4)})
+    family = families(raw)
+    assert {family(k) for k in ("z", "m", "c", "piece")} == {"z"} and family("other") == "other"
+    zarr.open_group(tmp_path / "raw")["z"].update_attributes({"continues": "c"})  # a circle is one family, and ends
+    assert len({families(raw)(k) for k in ("z", "m", "c", "piece")}) == 1

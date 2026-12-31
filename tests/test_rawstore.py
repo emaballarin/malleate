@@ -417,3 +417,31 @@ def test_a_store_on_a_file_system_of_another_library(tmp_path: Path) -> None:
     store = FsspecStore(AsyncFileSystemWrapper(Wrapped()), path=str(tmp_path / "raw"))
     root = open_raw(zarr.open_group(store, mode="r"))
     assert [*root.group_keys()] == ["a"] and root["a/x"][:].tolist() == [1, 1, 1]
+
+
+def test_only_what_is_there_can_be_continued(tmp_path: Path) -> None:
+    """A wrong name would leave the parts of a run on two sides of a split, without a word."""
+    raw = zarr.open_group(tmp_path / "raw", mode="a")
+    with new_replica(raw, "run-0", dt=1, dt_unit="s") as replica:
+        write_array(replica, "x", np.arange(3.0))
+    raw.create_group("killed", attributes={"dt": 1.0, "dt_unit": "s", "complete": False})
+    for before in ("run-O", "killed", "run-1", "run-0/x"):
+        with (
+            pytest.raises(ValueError, match="no finished replica"),
+            new_replica(raw, "run-1", dt=1, dt_unit="s", continues=before),
+        ):
+            pass
+        assert "run-1" not in raw
+
+
+def test_show_tells_what_a_run_continues(tmp_path: Path, capsys, monkeypatch) -> None:
+    """The name of the part before stands beside the other notes, however it was noted."""
+    raw = zarr.open_group(tmp_path / "raw", mode="a")
+    for name, notes in {"a": {}, "b": {"continues": "a"}, "c": {"system": "water"}}.items():
+        with new_replica(raw, name, dt=1, dt_unit="s", **notes) as replica:
+            write_array(replica, "x", np.arange(3.0))
+    zarr.open_group(tmp_path / "raw")["c"].update_attributes({"continues": "b"})
+    monkeypatch.setattr("sys.argv", ["malleate", "show", str(tmp_path / "raw")])
+    assert main() == 0
+    heads = [line for line in capsys.readouterr().out.splitlines() if not line.startswith(" ")]
+    assert heads == ["a  step 1 s", "b  step 1 s, continues=a", "c  step 1 s, system=water, continues=b"]

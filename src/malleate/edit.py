@@ -33,7 +33,9 @@ from .rawstore import mask_of
 from .rawstore import members_of
 from .rawstore import new_replica
 from .rawstore import open_raw
+from .rawstore import origins_of
 from .rawstore import read_blocks
+from .rawstore import run_of
 from .rawstore import seal_of
 from .rawstore import SeriesWriter
 from .rawstore import shard_cuts
@@ -118,8 +120,7 @@ def cut(
 
     groups = {path_in(replica, g): g for g in members_of(replica) if isinstance(g, zarr.Group)}
     name = name_of(replica)
-    run = replica.attrs.get("cut_from", {}).get("run", name)
-    origin = {"replica": name, "run": run, "fingerprint": fingerprint(replica)}
+    origin = {"replica": name, "run": run_of(replica) or name, "fingerprint": fingerprint(replica)}
     step = {k: replica.attrs[k] for k in ("dt", "dt_unit")}
     with ExitStack() as stack:
         targets = {}
@@ -147,9 +148,21 @@ def families(root: zarr.Group) -> Callable[[str], str]:
     """Tell which run each replica of a store comes from, for `draw_splits`.
 
     Pieces, and pieces of pieces, belong to the run that they were cut from, and so does the
-    run itself.
+    run itself. Runs that continue one another are one, under the name of the first part.
     """
-    return {name: g.attrs.get("cut_from", {}).get("run", name) for name, g in open_raw(root).groups()}.__getitem__
+    leads = {}
+
+    def first(name: str) -> str:
+        """Follow the notes from one name to the next, and shorten the way."""
+        while leads.setdefault(name, name) != name:
+            leads[name] = name = leads[leads[name]]
+        return name
+
+    names = {name: origins_of(g) for name, g in sorted(open_raw(root).groups())}  # the same whatever the order
+    for name, origins in names.items():
+        for origin in origins:
+            leads[first(name)] = first(origin)
+    return {name: first(name) for name in names}.__getitem__
 
 
 def path_in(replica: zarr.Group, node: zarr.Group | zarr.Array) -> str:

@@ -28,6 +28,8 @@ def describe(root: zarr.Group) -> Iterator[str]:
             yield f"{name}  UNFINISHED"
             continue
         extra = {k: v for k, v in notes.asdict().items() if k not in {"dt", "dt_unit", "complete", "arrays"}}
+        if isinstance(before := extra.get("continues"), dict):
+            extra["continues"] = before.get("replica")
         about = ", ".join(f"{k}={v}" for k, v in extra.items() if isinstance(v, str | int | float))
         yield f"{name}  step {notes['dt']:g} {notes['dt_unit']}" + (f", {about}" if about else "")
         series = [a for a in arrays(replica) if (a.metadata.dimension_names or ("time",))[0] == "time"]

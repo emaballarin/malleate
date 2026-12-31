@@ -1,6 +1,7 @@
 """Check packs and windows against direct indexing, and check that damage is refused."""
 
 import json
+import mmap
 import multiprocessing
 import pickle
 import resource
@@ -131,12 +132,10 @@ def test_windows_match_direct_indexing(tmp_path: Path, seed: int, gaps: bool) ->
     assert len(w) == len(want)
     assert got.replica.tolist() == [r for r, _, _ in want]
     assert got.start.tolist() == [s for _, s, _ in want]
-    assert (got.ok is None) == (not gaps or need == 1)
     for name in names:
         ref = np.stack([x[name] for _, _, x in want])
         np.testing.assert_allclose(got.x[name], np.nan_to_num(ref), rtol=1e-6)
-        if got.ok is not None:
-            np.testing.assert_array_equal(got.ok[name], np.isfinite(ref))
+        np.testing.assert_array_equal(got.ok[name], np.isfinite(ref))
 
 
 def test_files_are_valid_safetensors(tmp_path: Path) -> None:
@@ -715,11 +714,9 @@ def test_bytes_give_the_windows_that_floats_give(tmp_path: Path, seed: int) -> N
     one, two = floats[index], small[index]
     assert two.x["cam/rgb"].dtype == np.uint8 and one.x["cam/rgb"].dtype == np.float32
     np.testing.assert_array_equal(one.start, two.start)
-    assert (one.ok is None) == (two.ok is None)
     for name in names:
         np.testing.assert_array_equal(one.x[name], two.x[name])
-        if one.ok is not None:
-            np.testing.assert_array_equal(one.ok[name], two.ok[name])
+        np.testing.assert_array_equal(one.ok[name], two.ok[name])
     for a, b in zip(*(wp.statistics(p, ["a", "b"])["cam/rgb"] for p in packs), strict=True) if not pad else ():
         np.testing.assert_allclose(a, b, rtol=1e-12)
     file = wp.map_tensors(wp.replica_path(packs[1], "a"))
@@ -817,3 +814,153 @@ def test_a_frame_with_a_hole_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="partly missing.*'<f4'"):
         wp.build_pack(tmp_path / "raw", tmp_path / "packs", ["cam/rgb"], dtype="|u1")
     wp.build_pack(tmp_path / "raw", tmp_path / "packs", ["cam/rgb"])
+
+
+@pytest.mark.parametrize("options", [{}, {"min_present": 0}, {"pad": True}], ids=["complete", "all", "pad"])
+def test_a_mask_is_always_there(tmp_path: Path, options: dict) -> None:
+    """A loss that masks runs on a clean pack too; there the mask takes a byte, and cannot be written to."""
+    write_raw(tmp_path / "raw", 0, gaps=False)
+    write_one(tmp_path / "one", x=(np.arange(80, dtype="u1").reshape(16, 5), {}))
+    for raw, names in (("raw", ["fast/pos", "slow/aux"]), ("one", ["g/x"])):
+        pack = wp.build_pack(tmp_path / raw, tmp_path, names, every=4, dtype="|u1" if raw == "one" else "<f4")
+        batch = wp.Windows(pack, ["a"], 2, 4, **options)[np.arange(3)]
+        assert batch.ok.keys() == batch.x.keys() == {*names}
+        for name in names:
+            assert batch.ok[name].dtype == bool and batch.ok[name].shape == batch.x[name].shape
+            assert batch.ok[name].all() and batch.ok[name].base.nbytes == 1 and not batch.ok[name].flags.writeable
+        assert batch.copy.tolist() == [0, 0, 0]
+
+
+# ---- windows over an axis of independent copies
+
+
+def write_copies(path: Path, seed: int, *, gaps: str = "") -> dict[str, np.ndarray]:
+    """Write replicas of 5 and 3 copies: an axis in second and one in third place, bytes, and one shared variable."""
+    rng, truth = np.random.default_rng(seed), {}
+    for replica, copies, steps in (("a", 5, 40), ("b", 3, 33)):
+        shapes = {"x": (steps, copies, 4, 3), "v": (steps, 2, copies), "box": (steps, 3), "seen": (steps, copies, 2)}
+        axes = {"x": ("copy", "atom", "xyz"), "v": ("part", "copy"), "box": ("side",), "seen": ("copy", "pixel")}
+        with new_replica(path, replica, dt=1, dt_unit="ps") as r:
+            group = r.create_group("g")
+            for name, shape in shapes.items():
+                x, names = rng.normal(size=shape).astype("f4"), ("time", *axes[name])
+                x = rng.integers(0, 255, shape, dtype="u1") if name == "seen" else x
+                write_array(group, name, x, dimensions=names)
+                truth[replica, name] = x.astype("f8")
+                if name in gaps.split():
+                    ok = rng.random(shape[:1] if name == "seen" else shape) > 0.02
+                    ok[10 if name == "seen" else 20] = False  # a step without any, for all copies
+                    write_array(group, f"{name}_ok", ok, dimensions=names[: ok.ndim])
+                    truth[replica, name][~ok] = np.nan
+    return truth
+
+
+@pytest.mark.parametrize("prefetch", [False, True])
+@pytest.mark.parametrize("need", [0, 0.8, 1])
+@pytest.mark.parametrize("gaps", ["", "x", "v seen", "x v box seen"])
+def test_windows_over_copies_match_direct_indexing(tmp_path: Path, monkeypatch, gaps: str, need: float, prefetch: bool):
+    """A window is one copy at n steps: that of a pack in which each copy was a replica, in the same order."""
+    monkeypatch.setattr(wp, "BLOCK", 1000)
+    truth, names = write_copies(tmp_path / "raw", 3, gaps=gaps), ["g/x", "g/v", "g/box", "g/seen"]
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, names, every=2, dtype={"g/seen": "|u1"})
+    w = wp.Windows(pack, ["b", "a"], 3, 4, stride=4, min_present=need, over="copy", prefetch=prefetch)
+    want = []
+    for r, (replica, copies) in enumerate((("b", 3), ("a", 5))):
+        x = {k: truth[replica, k][::2] for k in ("x", "v", "box", "seen")}
+        for c in range(copies):
+            one = {"x": x["x"][:, c], "v": x["v"][:, :, c], "box": x["box"], "seen": x["seen"][:, c]}
+            for s in range(0, len(x["x"]) - 4, 2):
+                t = [s, s + 2, s + 4]
+                share = [np.isfinite(np.concatenate([v[i].ravel() for v in one.values()])).mean() for i in t]
+                if min(share) >= need - 1e-9:
+                    want.append((r, c, 2 * s, {k: v[t] for k, v in one.items()}))
+    order = np.random.default_rng(0).permutation(len(w))
+    got = pickle.loads(pickle.dumps(w))[order]
+    want = [want[i] for i in order]
+    assert len(w) == len(want) > 0
+    assert list(zip(got.replica, got.copy, got.start, strict=True)) == [(r, c, s) for r, c, s, _ in want]
+    for name in ("x", "v", "box", "seen"):
+        ref = np.stack([x[name] for *_, x in want])
+        np.testing.assert_array_equal(got.x[f"g/{name}"], np.nan_to_num(ref), strict=False)
+        np.testing.assert_array_equal(got.ok[f"g/{name}"], np.isfinite(ref))
+
+
+def test_statistics_over_copies_pool_them(tmp_path: Path) -> None:
+    """A model that sees one copy at a time is normalised by the mean and spread over all of them."""
+    truth, names = write_copies(tmp_path / "raw", 4, gaps="x v"), ["g/x", "g/v", "g/box"]
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, names)
+    found = wp.statistics(pack, ["a", "b"], over="copy")
+    for name, axis in (("x", 1), ("v", 2), ("box", None)):
+        x = [truth[r, name] for r in "ab"]
+        x = [v if axis is None else np.moveaxis(v, axis, 1).reshape(-1, *np.delete(v.shape, [0, axis])) for v in x]
+        x = np.concatenate(x)
+        np.testing.assert_allclose(found[f"g/{name}"][0], np.nanmean(x, 0), rtol=1e-5, atol=1e-7)
+        np.testing.assert_allclose(found[f"g/{name}"][1], np.nanstd(x, 0), rtol=1e-5)
+    assert wp.statistics(pack, ["a"])["g/x"][0].shape == (5, 4, 3)
+    with pytest.raises(ValueError, match="differs in shape"):
+        wp.statistics(pack, ["a", "b"])
+
+
+def test_copies_differ_in_shape_or_do_not_exist(tmp_path: Path) -> None:
+    """Padding serves copies of other sizes; an axis that no variable has, or that has two lengths, raises."""
+    truth = write_copies(tmp_path / "raw", 5)
+    with new_replica(tmp_path / "raw", "big", dt=1, dt_unit="ps") as replica:
+        write_array(replica.create_group("g"), "x", np.ones((40, 2, 6, 3)), dimensions=("time", "copy", "atom", "xyz"))
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x"])
+    batch = wp.Windows(pack, ["a", "big"], 2, 1, over="copy", pad=True)
+    batch = batch[[0, len(batch) - 1]]
+    assert batch.x["g/x"].shape == (2, 2, 6, 3) and batch.copy.tolist() == [0, 1]
+    assert batch.ok["g/x"][0, :, :4].all() and not batch.ok["g/x"][0, :, 4:].any() and batch.ok["g/x"][1].all()
+    np.testing.assert_array_equal(batch.x["g/x"][0, :, :4], truth["a", "x"][:2, 0])
+    for call in (lambda k: wp.Windows(pack, ["a"], 2, 1, over=k), lambda k: wp.statistics(pack, ["a"], over=k)):
+        for axis in ("molecule", "time"):
+            with pytest.raises(ValueError, match=f"no variable has an axis '{axis}'"):
+                call(axis)
+    old = json.loads((pack / "pack.json").read_text())
+    for entry in old["replicas"].values():
+        del entry["axes"]
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old/pack.json").write_text(json.dumps(old))
+    assert len(wp.Windows(tmp_path / "old", ["a"], 2, 1)) == 39  # it serves as before
+    with pytest.raises(ValueError, match="build it again"):
+        wp.Windows(tmp_path / "old", ["a"], 2, 1, over="copy")
+    with new_replica(tmp_path / "two", "a", dt=1, dt_unit="ps") as replica:
+        for k in (2, 3):
+            write_array(replica.create_group(f"g{k}"), "x", np.ones((9, k)), dimensions=("time", "copy"))
+    pack = wp.build_pack(tmp_path / "two", tmp_path, ["g2/x", "g3/x"])
+    with pytest.raises(ValueError, match=r"axis 'copy' has the lengths \[2, 3\]"):
+        wp.Windows(pack, ["a"], 2, 1, over="copy")
+
+
+def test_axes_keep_their_names_through_a_pack(tmp_path: Path) -> None:
+    """So copies are still copies in what `pack_to_raw` returns, and in a pack of that."""
+    write_copies(tmp_path / "raw", 6, gaps="x")
+    pack = wp.build_pack(tmp_path / "raw", tmp_path, ["g/x", "g/v"], every=2)
+    wp.pack_to_raw(pack, tmp_path / "back")
+    again = wp.build_pack(tmp_path / "back", tmp_path / "again", ["g/x", "g/v"], every=2)
+    one, two = (wp.Windows(p, ["a", "b"], 2, 2, over="copy", min_present=0) for p in (pack, again))
+    one, two = (w[np.arange(len(w))] for w in (one, two))
+    for name in one.x:
+        np.testing.assert_array_equal(one.x[name], two.x[name])
+        np.testing.assert_array_equal(one.ok[name], two.ok[name])
+
+
+def test_only_what_a_batch_needs_is_asked_from_the_disk() -> None:
+    """Of a row that holds many copies, `prefetch` requests the pages of the copy in question."""
+    asked = []
+
+    class Watched(mmap.mmap):
+        """Memory that tells what is asked of it."""
+
+        def madvise(self, option: int, start: int, length: int) -> None:
+            """Note the request instead of passing it on."""
+            assert option == mmap.MADV_WILLNEED
+            asked.append((start, start + length))
+
+    page, steps = mmap.PAGESIZE, np.array([[2, 5], [3, 6]])
+    tensor = np.ndarray((8, 3, page), "|u1", Watched(-1, 4 * page + 8 * 3 * page), offset=4 * page)
+    wp.request_rows(tensor, steps)
+    assert asked == [((4 + 3 * t) * page, (7 + 3 * t) * page) for t in steps.ravel()]
+    asked.clear()
+    wp.request_rows(tensor, steps, np.array([2, 0]))
+    assert asked == [((4 + 3 * t + c) * page, (5 + 3 * t + c) * page) for t, c in ((2, 2), (5, 2), (3, 0), (6, 0))]

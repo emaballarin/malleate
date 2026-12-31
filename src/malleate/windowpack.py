@@ -34,6 +34,7 @@ from .rawstore import mask_of
 from .rawstore import new_replica
 from .rawstore import open_raw
 from .rawstore import read_blocks
+from .rawstore import run_of
 from .rawstore import seal_of
 from .rawstore import write_array
 
@@ -68,12 +69,19 @@ def map_tensors(path: Path) -> dict[str, np.ndarray]:
     }
 
 
-def request_rows(tensor: np.ndarray, rows: np.ndarray) -> None:
-    """Ask the kernel to start reading these rows, all at once, without waiting."""
-    row, page = tensor.strides[0], mmap.PAGESIZE
+def request_rows(tensor: np.ndarray, rows: np.ndarray, parts: np.ndarray | None = None) -> None:
+    """Ask the kernel to start reading these rows, all at once, without waiting.
+
+    With `parts`, one index for each line of `rows`, only that part of a row along its first axis.
+    """
+    size, page = tensor.strides[0], mmap.PAGESIZE
     offset = tensor.ctypes.data - np.frombuffer(tensor.base, np.uint8).ctypes.data
-    first = offset + rows.ravel() * row
-    for lo, hi in zip((first // page * page).tolist(), (first + row).tolist()):
+    first = offset + rows * size
+    if parts is not None:
+        size = tensor.strides[1]
+        first += parts[:, None] * size
+    first = first.ravel()
+    for lo, hi in zip((first // page * page).tolist(), (first + size).tolist()):
         tensor.base.madvise(mmap.MADV_WILLNEED, lo, hi - lo)
 
 
@@ -358,9 +366,11 @@ def pack_replica(replica: zarr.Group, files: Path, spec: dict) -> dict[str, obje
         }
         publish(facts, lambda f: f.write(json.dumps(found).encode()))
     clock = {k: replica.attrs[k] for k in ("dt", "dt_unit", "t0") if k in replica.attrs}
-    if (run := replica.attrs.get("cut_from", {}).get("run")) is not None:  # what `families` goes by
+    if (run := run_of(replica)) is not None:  # what `families` goes by
         clock["run"] = run
-    return {"file": path.name} | json.loads(facts.read_text()) | clock
+    named = {name: p["array"].metadata.dimension_names or () for name, p in plans.items()}
+    axes = {name: [*names[1:]] for name, names in named.items()}  # after time
+    return {"file": path.name} | json.loads(facts.read_text()) | clock | {"axes": axes}
 
 
 def build_pack(
@@ -447,21 +457,53 @@ def verify_pack(pack: str | Path) -> list[str]:
     return [r for r, e in entries.items() if file_digest(replica_path(pack, r)) != e["sha256"]]
 
 
-def statistics(pack: str | Path, replicas: Sequence[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+def places_of(
+    over: str | None, replica: str, spec: dict, tensors: Mapping[str, np.ndarray]
+) -> tuple[dict[str, int | None], int]:
+    """Return which axis of each variable is called `over`, None where none is, and its length."""
+    places = dict.fromkeys(spec["variables"])
+    if over is None:
+        return places, 1
+    axes = spec["replicas"][replica].get("axes")
+    if axes is None:
+        raise ValueError(f"{replica}: the pack is of an earlier version, and does not name its axes: build it again")
+    places |= {name: 1 + names.index(over) for name, names in axes.items() if over in names}
+    lengths = {tensors[name].shape[axis] for name, axis in places.items() if axis is not None}
+    if not lengths:
+        raise ValueError(f"{replica}: no variable has an axis {over!r}, they have {axes}")
+    if len(lengths) > 1:
+        raise ValueError(f"{replica}: the axis {over!r} has the lengths {sorted(lengths)}")
+    return places, lengths.pop()
+
+
+def merge_moments(count: np.ndarray, mean: np.ndarray, m2: np.ndarray, axis: int) -> tuple[np.ndarray, ...]:
+    """Merge the moments along an axis of the channels, as if they were of one channel."""
+    total = count.sum(axis, keepdims=True)
+    centre = (count * mean).sum(axis, keepdims=True) / np.maximum(total, 1)
+    return total.squeeze(axis), centre.squeeze(axis), (m2 + count * (mean - centre) ** 2).sum(axis)
+
+
+def statistics(
+    pack: str | Path, replicas: Sequence[str], *, over: str | None = None
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Return each variable's per-channel mean and standard deviation over replicas.
 
     Pass training replicas only. Nothing is reread: packing stored the moments. A channel
-    that was never read has neither, and gets NaN.
+    that was never read has neither, and gets NaN. With `over`, as for `Windows`, those of
+    all copies together, in the shape of one.
     """
-    found = {}
-    for name in read_spec(pack)["variables"]:
+    found, spec = {}, read_spec(pack)
+    for name in spec["variables"]:
         total = None
         for replica in replicas:
             t = map_tensors(replica_path(pack, replica))
-            total = total or Moments(t[f"{name}.count"].shape)
-            if t[f"{name}.count"].shape != total.count.shape:
+            moments = tuple(np.asarray(t[f"{name}.{k}"]) for k in ("count", "mean", "m2"))
+            if (axis := places_of(over, replica, spec, t)[0][name]) is not None:
+                moments = merge_moments(*moments, axis - 1)
+            total = total or Moments(moments[0].shape)
+            if moments[0].shape != total.count.shape:
                 raise ValueError(f"{name}: {replica} differs in shape")
-            total.add(*(np.asarray(t[f"{name}.{k}"]) for k in ("count", "mean", "m2")))
+            total.add(*moments)
         if total is None:
             raise ValueError("no replicas to take statistics of")
         never = total.count == 0
@@ -485,9 +527,12 @@ def pack_to_raw(pack: str | Path, raw: StoreLike | zarr.Group) -> None:
                 parent, _, leaf = name.rpartition("/")
                 group = root.require_group(parent)
                 group.update_attributes({k: spec[k] for k in ("every", "offset")})
-                write_array(group, leaf, tensors[name])
+                axes = entry.get("axes", {}).get(name) or [None]
+                names = None if None in axes else ("time", *axes)  # copies stay copies
+                write_array(group, leaf, tensors[name], dimensions=names)
                 if f"{name}.n_ok" in tensors:
-                    write_array(group, f"{leaf}_ok", present(tensors, name, slice(None)))
+                    ok = present(tensors, name, slice(None))
+                    write_array(group, f"{leaf}_ok", ok, dimensions=names and names[: ok.ndim])
 
 
 def present(tensors: dict[str, np.ndarray], name: str, steps: np.ndarray | slice) -> np.ndarray:
@@ -495,6 +540,22 @@ def present(tensors: dict[str, np.ndarray], name: str, steps: np.ndarray | slice
     if tensors[name].dtype != np.uint8:
         return np.isfinite(tensors[name][steps])
     return tensors[f"{name}.n_ok"][steps] > 0
+
+
+def present_in_copies(tensors: dict[str, np.ndarray], name: str, axis: int) -> np.ndarray:
+    """Count the values of a variable that were read, by step and copy. Only steps with some missing are looked at."""
+    x, n_ok = tensors[name], tensors.get(f"{name}.n_ok")
+    copies = x.shape[axis]
+    each = math.prod(x.shape[1:]) // copies
+    found = np.full((len(x), copies), each)
+    if n_ok is None:
+        return found
+    found[n_ok == 0] = 0
+    partly, size = np.flatnonzero((n_ok > 0) & (n_ok < each * copies)), max(1, BLOCK // x.strides[0])
+    for lo in range(0, len(partly), size):
+        rows = partly[lo : lo + size]
+        found[rows] = np.isfinite(np.moveaxis(x[rows], axis, 1)).reshape(len(rows), copies, -1).sum(2)
+    return found
 
 
 def valid_starts(ok: np.ndarray, n: int, lag: int, stride: int = 1) -> np.ndarray:
@@ -510,16 +571,25 @@ def valid_starts(ok: np.ndarray, n: int, lag: int, stride: int = 1) -> np.ndarra
 
 
 class Batch(NamedTuple):
-    """Windows `x[variable]` of shape (batch, n, ...); `ok` is None if all are complete.
+    """Windows `x[variable]` of shape (batch, n, ...), and `ok[variable]`, which tells the readings in them.
 
-    Missing readings and padding are 0 in `x` and False in `ok`. `replica` indexes the
-    list given to `Windows`. `start` is in base steps.
+    Missing readings and padding are 0 in `x` and False in `ok`. Where nothing can be missing,
+    `ok` is a read-only view of one True. `replica` indexes the list given to `Windows`,
+    `start` is in base steps, and `copy` is the place along the axis `over`, 0 without one.
     """
 
     x: dict[str, np.ndarray]
-    ok: dict[str, np.ndarray] | None
+    ok: dict[str, np.ndarray]
     replica: np.ndarray
     start: np.ndarray
+    copy: np.ndarray
+
+
+def take(tensor: np.ndarray, steps: np.ndarray, axis: int | None, copy: np.ndarray) -> np.ndarray:
+    """Return the windows at `steps`, (batch, n), each of one `copy` along `axis`, or of the whole tensor."""
+    if axis is None:
+        return tensor[steps]
+    return tensor[steps, *[slice(None)] * (axis - 1), copy[:, None]]  # NumPy puts what is indexed first
 
 
 class Windows:
@@ -528,6 +598,9 @@ class Windows:
     A window is kept if, at each of its steps, a fraction `min_present` of its replica's
     channels was read: 1 keeps complete windows only, 0 keeps every window. With `pad`,
     replicas of different shapes are padded to the largest; padding counts as missing.
+    `over` names an axis of independent copies, such as molecules that share a box and do
+    not feel one another. A window is then one copy, without that axis. All that is said of
+    channels holds for its own, and variables without the axis are the same for all.
     Set `prefetch` if the pack does not fit in memory: it requests all rows of a batch
     from the disk together, and slows down batches that are already in memory.
     """
@@ -542,6 +615,7 @@ class Windows:
         stride: int | None = None,
         min_present: float = 1.0,
         pad: bool = False,
+        over: str | None = None,
         prefetch: bool = False,
     ) -> None:
         """Index the windows of the given replicas."""
@@ -567,26 +641,36 @@ class Windows:
                 raise ValueError(
                     f"{r} has a step of {e['dt']} {e['dt_unit']}, {replicas[0]} of {self.dt} {self.dt_unit}"
                 )
-        shapes = {tuple(m[v].shape[1:] for v in self.variables) for m in self.maps}
+        found = [places_of(over, r, spec, m) for r, m in zip(replicas, self.maps, strict=True)]
+        self.places, copies = [places for places, _ in found], [count for _, count in found]
+        self.each = [  # the shape of one step of one copy
+            {v: tuple(np.delete(m[v].shape, [0, places[v] or 0]).tolist()) for v in self.variables}
+            for m, places in zip(self.maps, self.places, strict=True)
+        ]
+        shapes = {tuple(each.values()) for each in self.each}
         ranks = {tuple(map(len, s)) for s in shapes}
         if len(ranks) > 1 or (len(shapes) > 1 and not pad):
             raise ValueError(f"replicas differ in shape, pad them or make one Windows each: {shapes}")
         self.shapes = [tuple(map(max, *s)) if len(s) > 1 else s[0] for s in zip(*shapes)]
         self.padded = len(shapes) > 1
         self.tables, sizes, masked = [], [], False
-        for tensors in self.maps:
+        for tensors, places, each, count in zip(self.maps, self.places, self.each, copies, strict=True):
             steps, table = len(tensors[self.variables[0]]), None
             has_mask = any(f"{v}.n_ok" in tensors for v in self.variables)
             masked |= has_mask
             if has_mask and min_present > 0:
-                width = {v: math.prod(tensors[v].shape[1:]) for v in self.variables}
-                present = sum(tensors.get(f"{v}.n_ok", w) for v, w in width.items())
-                usable = np.asarray(present >= min_present * sum(width.values()) - 1e-9)
-                table = None if usable.all() else valid_starts(usable, n, self.lag, self.stride)
-            self.tables.append(table)
+                width = {v: math.prod(shape) for v, shape in each.items()}
+                present = sum(
+                    present_in_copies(tensors, v, places[v]).T if places[v] else tensors.get(f"{v}.n_ok", w)
+                    for v, w in width.items()
+                )
+                usable = np.broadcast_to(present >= min_present * sum(width.values()) - 1e-9, (count, steps))
+                table = None if usable.all() else [valid_starts(ok, n, self.lag, self.stride) for ok in usable]
             room = steps - (n - 1) * self.lag
-            sizes.append(max(0, -(-room // self.stride)) if table is None else len(table))
-        self.edges = np.cumsum([0, *sizes])
+            sizes += [max(0, -(-room // self.stride))] * count if table is None else map(len, table)
+            self.tables.append(table if table is None else np.concatenate(table))
+        self.edges = np.cumsum([0, *sizes])  # of each copy of each replica
+        self.first = np.cumsum([0, *copies])  # the place of each replica's first copy among them
         self.partial = self.padded or (masked and min_present < 1)
         if not self.edges[-1]:
             raise ValueError("no window fits")
@@ -617,8 +701,9 @@ class Windows:
         index = index.astype(np.int64)
         if index.ndim != 1 or (index < 0).any() or (index >= len(self)).any():
             raise IndexError(f"expected 1-D indices in [0, {len(self)})")
-        replica = np.searchsorted(self.edges, index, side="right") - 1
-        local, start = index - self.edges[replica], np.empty_like(index)
+        place = np.searchsorted(self.edges, index, side="right") - 1
+        replica = np.searchsorted(self.first, place, side="right") - 1
+        local, copy, start = index - self.edges[place], place - self.first[replica], np.empty_like(index)
         x = {
             v: np.empty((len(index), self.n, *shape), self.maps[0][v].dtype)
             for v, shape in zip(self.variables, self.shapes, strict=True)
@@ -630,24 +715,23 @@ class Windows:
         plan = []
         for r in np.unique(replica):
             rows, table = np.flatnonzero(replica == r), self.tables[r]
-            s = local[rows] * self.stride if table is None else table[local[rows]]
+            s = local[rows] * self.stride if table is None else table[index[rows] - self.edges[self.first[r]]]
             start[rows] = s
             plan.append((r, rows, s[:, None] + self.lag * np.arange(self.n)))
         if self.prefetch:
-            for r, _, t in plan:
+            for r, rows, t in plan:
                 for v in self.variables:
-                    request_rows(self.maps[r][v], t)
+                    request_rows(self.maps[r][v], t, copy[rows] if self.places[r][v] == 1 else None)
         for r, rows, t in plan:
             for v in self.variables:
-                m = self.maps[r][v]
-                place = rows, slice(None), *map(slice, m.shape[1:])
-                x[v][place] = m[t]
+                where = rows, slice(None), *map(slice, self.each[r][v])
+                x[v][where] = take(self.maps[r][v], t, self.places[r][v], copy[rows])
                 if v in told:  # what is missing is 0 already
                     known = f"{v}.n_ok" in self.maps[r]
                     here = present(self.maps[r], v, t) if known else np.ones(t.shape, bool)
-                    told[v][place] = here.reshape(t.shape + (1,) * (m.ndim - 1))
-        ok = None
+                    told[v][where] = here.reshape(t.shape + (1,) * len(self.each[r][v]))
+        ok = {v: np.broadcast_to(True, a.shape) for v, a in x.items()}
         if self.partial:
             ok = {v: told[v] if v in told else np.isfinite(a) for v, a in x.items()}
             x = {v: a if v in told else np.where(ok[v], a, a.dtype.type(0)) for v, a in x.items()}
-        return Batch(x, ok, replica, self.offset + self.every * start)
+        return Batch(x, ok, replica, self.offset + self.every * start, copy)

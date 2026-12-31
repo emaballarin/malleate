@@ -1,0 +1,6 @@
+500 trajectories of 20 frames of 8 atoms
+  one replica each   2001 files in raw,  1001 in packs; written in 3.59 s, packed in 1.06 s; 9500 windows, 1.70 ms per batch of 256
+  copies of one         5 files in raw,     3 in packs; written in 0.02 s, packed in 0.01 s; 9500 windows, 0.05 ms per batch of 256
+7000 copies of 20 frames of 8 atoms
+  none missing               133000 windows, indexed in 0.3 ms, 0.07 ms per batch of 256
+  0.1% of the atoms missing  130762 windows, indexed in 32.3 ms, 0.07 ms per batch of 256

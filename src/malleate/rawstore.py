@@ -316,6 +316,7 @@ def new_replica(
     *,
     dt: float,
     dt_unit: str,
+    continues: str | None = None,
     replace_unfinished: bool = False,
     **attributes: object,
 ) -> Generator[zarr.Group]:
@@ -323,13 +324,19 @@ def new_replica(
 
     The time step belongs to the replica, so nothing is inferred from, or written to,
     the rest of the store. The attribute `arrays` lists what the block wrote, for `verify`.
-    If step 0 is not at time 0, pass its time as `t0`, in the same unit. A replica left by
+    If step 0 is not at time 0, pass its time as `t0`, in the same unit. `continues` names the
+    replica of the store that this one goes on from: the attribute of that name notes it, and
+    the run that both are parts of, for `families`. A replica left by
     a killed run blocks its name until it is replaced on purpose, because another process
     might still be writing it.
     """
     if not (np.isfinite(dt) and dt > 0 and dt_unit):
         raise ValueError(f"{name}: dt must be positive and have a unit, got {dt}")
     root = open_raw(raw, "a")
+    if continues is not None:
+        if name == continues or continues not in root or not root[continues].attrs.get("complete"):
+            raise ValueError(f"{name} cannot continue {continues!r}: the store has no finished replica of that name")
+        attributes["continues"] = {"replica": continues, "run": run_of(root[continues]) or continues}
     if name in root:
         if root[name].attrs.get("complete"):
             raise FileExistsError(f"{name} is already in the store")
@@ -355,6 +362,19 @@ def new_replica(
         raise
     held = [a.path.removeprefix(f"{group.path}/") for a in arrays(group)]
     group.update_attributes({"arrays": held, "complete": True})
+
+
+def origins_of(replica: zarr.Group) -> list[str]:
+    """Return the runs that a replica says it belongs to: as a part that continues another, and as a piece."""
+    before, piece = replica.attrs.get("continues"), replica.attrs.get("cut_from", {})
+    if isinstance(before, dict):
+        before = before.get("run")
+    return [run for run in (before, piece.get("run")) if isinstance(run, str)]
+
+
+def run_of(replica: zarr.Group) -> str | None:
+    """Return the run that a replica is a part or a piece of, or None if it is a run of its own."""
+    return next(iter(origins_of(replica)), None)
 
 
 def check_dimensions(replica: zarr.Group) -> None:
