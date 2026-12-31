@@ -7,6 +7,11 @@ on:
 
     workflow_dispatch:
 
+# If main and a tag are pushed together, there may be a run for each, or, as for v0.0.1, one for main only. So a run goes
+# by the tag of its commit, not by what started it, and two runs of one commit follow each other: the second finds all done.
+concurrency:
+    group: build-${{ github.sha }}
+
 jobs:
     build:
         runs-on: ubuntu-latest
@@ -30,23 +35,39 @@ jobs:
               with:
                   name: malleate-${{ github.sha }}
                   path: dist/*.whl
+                  overwrite: true
 
-            # If main and a tag are pushed together, two runs build one version, and GemFury takes it once.
-            # The run of the tag uploads it, since it also makes the release.
+            # GemFury takes a version once, and refuses it afterwards. A refusal is fine only if its index has the wheel
             - name: Upload to GemFury
               run: |
-                  if [ "${GITHUB_REF_TYPE}" = branch ] && git describe --tags --exact-match; then exit 0; fi
                   : "${FURY_TOKEN:?secret FURY_TOKEN is not set}" "${FURY_ACCOUNT:?variable FURY_ACCOUNT is not set}"
                   for whl in dist/*.whl; do
-                    curl --fail -F package=@"${whl}" -F public=true https://${FURY_TOKEN}@push.fury.io/${FURY_ACCOUNT}/
+                    status=$(curl --silent --show-error --output answer.txt --write-out '%{http_code}' \
+                      -F package=@"${whl}" -F public=true "https://${FURY_TOKEN}@push.fury.io/${FURY_ACCOUNT}/")
+                    echo "${whl}: ${status}" && cat answer.txt
+                    case "${status}" in
+                      2??) continue ;;
+                    esac
+                    for _ in 1 2 3 4 5 6; do # it may have come a moment ago, from the other run
+                      curl --fail --silent --show-error --output index.html "https://fury.ballarin.cc/pypi/malleate/"
+                      if grep -qF ">$(basename "${whl}")<" index.html; then continue 2; fi
+                      sleep 10
+                    done
+                    exit 1
                   done
               env:
                   FURY_TOKEN: ${{ secrets.FURY_TOKEN }}
                   FURY_ACCOUNT: ${{ vars.FURY_ACCOUNT }}
 
             - name: Create release
-              if: startsWith(github.ref, 'refs/tags/v')
-              uses: softprops/action-gh-release@v2
-              with:
-                  files: dist/*.whl
-                  generate_release_notes: true
+              run: |
+                  tags=$(git tag --points-at HEAD 'v*')
+                  for tag in ${tags}; do
+                    if gh release view "${tag}"; then # made by the other run, or by hand and perhaps without the wheel
+                      gh release upload "${tag}" dist/*.whl --clobber
+                    else
+                      gh release create "${tag}" dist/*.whl --verify-tag --title "${tag}" --generate-notes
+                    fi
+                  done
+              env:
+                  GH_TOKEN: ${{ github.token }}
