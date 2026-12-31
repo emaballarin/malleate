@@ -550,7 +550,12 @@ FAULTS = [
         "    for name in replicas:\n",
         "splits: order of the names matters",
     ),
-    ("rawstore.py", "        if bad := verify(copy):\n", "        if bad := {}:\n", "archive: damage kept"),
+    (
+        "rawstore.py",
+        "        if bad := {path: what for path, what in verify(copy).items() if what != EMPTY}:\n",
+        "        if bad := {}:\n",
+        "archive: damage kept",
+    ),
     (
         "rawstore.py",
         '            codecs = {"compressors": (shuffle, Crc32cCodec())}\n',
@@ -579,7 +584,7 @@ FAULTS = [
     ),
     (
         "rawstore.py",
-        '        bad |= dict.fromkeys(sync(folders_in(node, known)), "files without a zarr.json")\n',
+        '        bad |= dict.fromkeys(sync(stray_folders(groups, members)), "files without a zarr.json")\n',
         "        pass\n",
         "lost: folder without metadata",
     ),
@@ -1483,6 +1488,32 @@ FAULTS = [
         "        return np.concatenate([force, 0 * place], 1).reshape(copies, size, 6)\n",
         "copies: virtual sites not compared",
     ),
+    (
+        "rawstore.py",
+        "    if not isinstance(node, zarr.Array):\n        node = open_raw(node)\n",
+        "    if isinstance(node, zarr.Group):\n        node = open_raw(node)\n",
+        "verify: what is not open called sound",
+    ),
+    (
+        "rawstore.py",
+        "        bad[node.path] = EMPTY\n",
+        "        pass\n",
+        "verify: empty store called sound",
+    ),
+    ("rawstore.py", "    if not found and not bad:\n", "    if not found:\n", "verify: lost arrays called none"),
+    (
+        "rawstore.py",
+        "sync(stray_folders(groups, members))",
+        "sync(folders_in(node, {m.basename for m in members}))",
+        "verify: lost metadata below the top",
+    ),
+    (
+        "rawstore.py",
+        '            bad[node.path] = "its zarr.json is lost"',
+        "            pass",
+        "verify: handle hides that its metadata are lost",
+    ),
+    ("rawstore.py", " if what != EMPTY}:", "}:", "archive: store without arrays refused"),
 ]
 
 

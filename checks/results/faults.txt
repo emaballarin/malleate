@@ -1,4 +1,4 @@
-338 faults, each in a fresh copy, 31/12/2026: 268 in a run of all, and 70 once more, or for the first time, after the last change to `dynamics.py`, which they concern; the one marked * was missed then, and caught once its test was sharpened
+344 faults, each in a fresh copy, 31/12/2026: 289 as they were for 0.0.2, whose files are the same, and 55 in `rawstore.py` and `__main__.py` again after the last change to them; the one marked * was missed at first, and caught once its test was sharpened
   caught  basics: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  basics: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
@@ -200,7 +200,7 @@
   caught  trajectory: only selected atoms tell where a molecule is: test_molecules_may_turn[index 0 11 12 30]
   caught  trajectory: bonds of what is not selected: test_bonds_are_needed_for_what_is_selected
   caught  trajectory: start of the replica not used: test_step_0_need_not_be_at_time_0
-  caught  verify: files behind fsspec taken for folders: test_an_archive_stands_in_for_its_store
+  caught  verify: files behind fsspec taken for folders: test_files_that_are_no_part_of_a_store_do_no_harm
   caught  cut: lost array: test_a_lost_mask_stops_all_that_read_it
   caught  COLVAR: gaps before a restart forgotten: test_gaps_are_told_value_by_value
   caught  CF: unsigned rows nobody wrote: test_netcdfs_own_fill_value_is_found_beside_another_marker[x1]
@@ -230,7 +230,7 @@
   caught  derive: loss unknown to an older handle: test_older_handles_know_of_no_loss
   caught  derive: stale listing of the group: test_a_failure_leaves_nothing_in_a_group_with_an_old_listing
   caught  cut: replica that is a store of its own has no name: test_pieces_of_a_replica_opened_by_itself_know_its_name
-  caught  verify: attributes of an older handle: test_older_handles_know_of_no_loss
+  caught  verify: attributes of an older handle: test_a_store_is_verified_however_it_is_named[False]
   caught  view: lost mask, older handle: test_a_view_through_an_old_listing_misses_a_lost_mask
   caught  CF: attribute called dtype: test_an_attribute_may_be_called_dtype
   caught  CF: marker of complex data: test_markers_count_before_anything_is_converted[x5-attrs5-values5]
@@ -337,3 +337,9 @@
   caught  copies: refused where a potential is not defined: test_where_a_potential_is_not_defined_a_trial_tells_nothing
   caught  copies: refused for a force that is only watched: test_forces_that_do_not_count_are_no_objection[Reference]
   caught  copies: virtual sites not compared: test_virtual_sites_are_compared_by_their_place
+  caught  verify: what is not open called sound: test_a_store_is_verified_however_it_is_named[False]
+  caught  verify: empty store called sound: test_what_cannot_be_verified_is_not_called_sound
+  caught  verify: lost arrays called none: test_files_that_are_no_part_of_a_store_do_no_harm
+  caught  verify: lost metadata below the top: test_files_that_are_no_part_of_a_store_do_no_harm
+  caught  verify: handle hides that its metadata are lost: test_a_handle_does_not_hide_that_its_own_metadata_are_gone
+  caught  archive: store without arrays refused: test_a_store_without_arrays_can_be_archived
