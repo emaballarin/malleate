@@ -1,4 +1,4 @@
-276 faults, each in a fresh copy: 274 in one run on the commit "617 tests", 30/12/2026 03:39; the two marked * were missed there, and caught on the commit after it, once their tests were sharpened
+338 faults, each in a fresh copy, 31/12/2026: 268 in a run of all, and 70 once more, or for the first time, after the last change to `dynamics.py`, which they concern; the one marked * was missed then, and caught once its test was sharpened
   caught  basics: shared temporary name: test_concurrent_builds_do_not_interfere[False]
   caught  basics: finished file replaced: test_first_finished_file_wins
   caught  first block not written: test_windows_match_direct_indexing[1-step-0-False]
@@ -157,7 +157,7 @@
   caught  PLUMED: line ends at a form feed: test_only_a_newline_ends_a_line
   caught  MDP: other spelling kept: test_what_would_not_read_back_is_refused[<lambda>0]
   caught  PLUMED: comment inside a value: test_what_would_not_read_back_is_refused[<lambda>2]
-  caught  CF: marker in FP64: test_a_marker_is_compared_as_the_file_holds_it[missing_value]
+  caught  CF: marker in FP64: test_markers_count_before_anything_is_converted[x5-attrs5-values5]
   caught  CF: rows nobody wrote: test_what_nobody_wrote_is_not_data
   caught  CF: packed times: test_a_packed_time_axis_is_unpacked
   caught  CF: mask matched by place: test_masks_are_matched_by_the_names_of_their_axes
@@ -218,7 +218,7 @@
   caught  derive: attributes of an older handle written: test_notes_through_a_fresh_handle_survive_a_derivation
   caught  pack: run of a piece forgotten: test_families_survive_a_pack
   caught  store: stale listing inside a replica believed: test_other_handles_lose_nothing
-  caught  CF: marker lost in unpacking: test_a_marker_is_compared_as_the_file_holds_it[missing_value]
+  caught  CF: marker lost in unpacking: test_markers_count_before_anything_is_converted[x0-attrs0-values0]
   caught  CF: marker cut to fewer bits: test_a_marker_of_another_dtype_marks_nothing_else
   caught  CF: marker with the other sign: test_markers_count_before_anything_is_converted[x6-attrs6-values6]
   caught  CF: scale in 16 bits overflows: test_a_packed_time_axis_is_unpacked
@@ -228,6 +228,7 @@
   caught  CF: sign of a marker ignored: test_a_marker_of_another_dtype_marks_nothing_else
   caught  derive: sums that cancel refused: test_rounding_is_no_mixing_of_steps
   caught  derive: loss unknown to an older handle: test_older_handles_know_of_no_loss
+  caught  derive: stale listing of the group: test_a_failure_leaves_nothing_in_a_group_with_an_old_listing
   caught  cut: replica that is a store of its own has no name: test_pieces_of_a_replica_opened_by_itself_know_its_name
   caught  verify: attributes of an older handle: test_older_handles_know_of_no_loss
   caught  view: lost mask, older handle: test_a_view_through_an_old_listing_misses_a_lost_mask
@@ -251,7 +252,8 @@
   caught  expected moves: all sizes together: test_few_that_run_do_not_hide_among_many_that_rest
   caught  expected moves: no warning: test_wrong_moves_can_be_expected[0.14-0.35]
   caught  derive: output reused in the check: test_functions_may_reuse_their_output
-  caught  derive: tolerance too wide: test_mixed_steps_show_in_every_precision[FP16 differences]
+  caught  derive: tolerance too wide: test_functions_that_mix_steps_are_refused[1-faint previous]
+  caught  derive: earlier steps mixed in: test_functions_that_mix_steps_are_refused[1-faint previous]
   caught  derive: later steps mixed in: test_functions_that_mix_steps_are_refused[1-next]
   caught  derive: length of a block mixed in: test_functions_that_mix_steps_are_refused[1-length]
   caught  cut: name of an archive: test_a_store_of_its_own_keeps_its_name[trial (1)]
@@ -273,5 +275,65 @@
   caught  cut: name of what a link leads to: test_a_store_of_its_own_keeps_its_name[trial (1)]
   caught  store: file system of another library: test_a_store_on_a_file_system_of_another_library
   caught  expected moves: short runs by molecule: test_wrong_moves_can_be_expected[0.14-0.35]
-* caught  derive: stale listing of the group: test_a_failure_leaves_nothing_in_a_group_with_an_old_listing
-* caught  derive: earlier steps mixed in: test_functions_that_mix_steps_are_refused[1-faint previous]
+  caught  XTC: precision of the finest frame: test_the_coarsest_frame_tells_the_precision
+  caught  XTC: precision of a file that rounds nothing: test_the_coarsest_frame_tells_the_precision
+  caught  XTC: precision without an end: test_frames_that_an_xtc_would_garble_are_refused
+  caught  XTC: one distant neighbour refused: test_a_precision_of_ones_choice[1000000.0]
+  caught  XTC: garbled frames: test_frames_that_an_xtc_would_garble_are_refused
+  caught  XTC: garbled frames of few atoms: test_frames_that_an_xtc_would_garble_are_refused
+  caught  windows: no mask on a clean pack: test_windows_match_direct_indexing[1-step-0-False]
+  caught  windows: mask of a clean pack written out: test_a_mask_is_always_there[complete]
+  caught  OpenMM: inputs not kept: test_a_run_can_be_set_up_again_from_its_replica
+  caught  OpenMM: state without velocities: test_a_run_can_be_set_up_again_from_its_replica
+  caught  OpenMM: inputs kept against the request: test_what_cannot_be_kept_is_told
+  caught  parts: the first one forgotten: test_runs_that_continue_one_another_are_one_family
+  caught  parts: unfinished one continued: test_only_what_is_there_can_be_continued
+  caught  parts: wrong name continued: test_only_what_is_there_can_be_continued
+  caught  parts: families divide a run: test_the_examples_run
+  caught  parts: families divide pieces: test_arrays_at_the_top_masks_with_fewer_axes_and_pieces_of_pieces
+  caught  parts: one origin replaces the other: test_no_split_divides_a_run_from_its_pieces
+  caught  parts: forgotten in a pack: test_runs_that_continue_one_another_are_one_family
+  caught  parts: one starts before the other ends: test_parts_of_a_run_follow_one_another
+  caught  parts: gap not told: test_parts_of_a_run_follow_one_another
+  caught  parts: told of no gap: test_parts_of_a_run_follow_one_another
+  caught  parts: unit of time: test_parts_of_a_run_follow_one_another
+  caught  copies: missing steps counted as read: test_windows_over_copies_match_direct_indexing[x-0.8-False]
+  caught  copies: gaps of some copies overlooked: test_windows_over_copies_match_direct_indexing[x-1-False]
+  caught  copies: gaps along another axis: test_windows_over_copies_match_direct_indexing[x v box seen-1-False]
+  caught  copies: the first for all: test_windows_over_copies_match_direct_indexing[-0-False]
+  caught  copies: counted over all replicas: test_windows_over_copies_match_direct_indexing[-0-False]
+  caught  copies: starts of the first for all: test_windows_over_copies_match_direct_indexing[x-1-False]
+  caught  copies: others asked from the disk: test_only_what_a_batch_needs_is_asked_from_the_disk
+  caught  copies: spread between them left out: test_statistics_over_copies_pool_them
+  caught  copies: mean of means: test_statistics_over_copies_pool_them
+  caught  copies: two lengths: test_copies_differ_in_shape_or_do_not_exist
+  caught  copies: pack without names of axes: test_copies_differ_in_shape_or_do_not_exist
+  caught  copies: names of axes lost in a pack: test_axes_keep_their_names_through_a_pack
+  caught  copies: atoms of all mixed: test_copies_have_an_axis_of_their_own
+  caught  copies: not alike: test_what_is_no_set_of_copies_is_refused[False-6-mass-differ in their masses]
+  caught  OpenMM: inputs of others in the way: test_a_run_can_be_set_up_again_from_its_replica
+  caught  OpenMM: drawn seed not told: test_a_seed_that_openmm_draws_is_told[<lambda>-None-told0]
+  caught  OpenMM: warned of every seed: test_a_run_can_be_set_up_again_from_its_replica
+  caught  OpenMM: uniform numbers overlooked: test_a_seed_that_openmm_draws_is_told[<lambda>-None-told4]
+  caught  OpenMM: warned of numbers that are not drawn: test_a_seed_that_openmm_draws_is_told[<lambda>-None-told5]
+  caught  OpenMM: seeds of forces overlooked: test_a_seed_that_openmm_draws_is_told[<lambda>-<lambda>-told2]
+  caught  OpenMM: seeds in a compound overlooked: test_a_seed_that_openmm_draws_is_told[<lambda>-None-told7]
+  caught  OpenMM: run refused for what cannot be written: test_what_cannot_be_kept_is_told
+  caught  show: what a run continues: test_show_tells_what_a_run_continues
+  caught  copies: not independent: test_what_is_no_set_of_copies_is_refused[False-6-pairs-not equal, or act on one another]
+  caught  copies: what couples them not told: test_what_couples_copies_is_told[drift-None-CMMotionRemover]
+  caught  copies: thermostat in a compound: test_what_couples_copies_is_told[-<lambda>-NoseHooverIntegrator1]
+  caught  copies: sum over all particles not told: test_what_couples_copies_is_told[-summing-CustomIntegrator]
+  caught  copies: use of the energy not told: test_what_couples_copies_is_told[-<lambda>-AMDIntegrator]
+  caught  copies: exchanged with the mirror image only: test_the_odd_one_out_is_found_wherever_it_is[3-wall-Reference]
+  caught  copies: in one shape only: test_the_odd_one_out_is_found_wherever_it_is[2-fold-Reference]
+  caught  copies: random numbers started anew by the check: test_a_run_goes_on_as_if_its_copies_had_not_been_checked[<lambda>0-Reference]
+  caught  parts: name with a slash: test_parts_of_a_run_follow_one_another
+  caught  copies: not tried in one place: test_what_is_no_set_of_copies_is_refused[False-6-touch-not equal, or act on one another]
+  caught  copies: places not exchanged: test_what_is_no_set_of_copies_is_refused[False-6-at rest-not equal, or act on one another]
+* caught  copies: none moved while others stay: test_what_is_no_set_of_copies_is_refused[False-6-wide ring-not equal, or act on one another]
+  caught  copies: weak forces overlooked: test_the_odd_one_out_is_found_wherever_it_is[2-pull-Reference]
+  caught  copies: refused for what FP32 rounds: test_true_copies_are_taken_wherever_they_start[box-CPU]
+  caught  copies: refused where a potential is not defined: test_where_a_potential_is_not_defined_a_trial_tells_nothing
+  caught  copies: refused for a force that is only watched: test_forces_that_do_not_count_are_no_objection[Reference]
+  caught  copies: virtual sites not compared: test_virtual_sites_are_compared_by_their_place
