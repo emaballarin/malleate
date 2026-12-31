@@ -1,6 +1,6 @@
 # Environment
 
-30/12/2026. Everything needed to work with raw stores, packs, simulation files and recordings. `pyproject.toml` lists the same as extras of the package. The tests pass with these versions on x86-64 Linux; `constraints.txt` pins them and their dependencies, except for the reference programs.
+31/12/2026. Everything needed to work with raw stores, packs, simulation files and recordings. `pyproject.toml` lists the same as extras of the package. The tests pass with these versions on x86-64 Linux; `constraints.txt` pins them and their dependencies, except for the reference programs. Dependabot moves the pins on, some of them beyond what other packages allow, and `overrides.txt` takes those caps off.
 
 ## Python packages
 
@@ -22,7 +22,7 @@
 | | `h5py` | 3.16.0 | `hdf5` |
 | **Other readers of packs** | `safetensors` | 0.8.0 | Programs that do not use `windowpack`, and one test |
 | **Tests** | `pytest` | 9.2.0 | |
-| | `moto[server]`, `boto3` | 5.2.7, 1.44.23 | A local S3 service. `test_s3.py` is skipped without them |
+| | `moto[server]`, `boto3` | 5.2.7; 1.44.23 and 1.45.8 | A local S3 service. `test_s3.py` is skipped without them |
 | | `mujoco`, `torch` | 3.17.0 and 4.2.0; 2.15 and 2.16, on the CPU | The examples in the documents, `test_docs.py` |
 | | `MDAnalysisTests` | 2.11.0 | The sample GROMACS run. Source distribution only, no wheel |
 | **Measurements** | `scipy` | 1.18.1 | `checks/layouts.py` |
@@ -35,16 +35,22 @@ In an active environment:
 
 ```fish
 # work with the data: core, training, S3, simulation, recordings
-uv pip install -c constraints.txt numpy zarr "numcodecs[pcodec]" grain s3fs safetensors msgspec polars MDAnalysis xarray netCDF4 h5py
+uv pip install -c constraints.txt --overrides overrides.txt numpy zarr "numcodecs[pcodec]" grain s3fs safetensors msgspec polars MDAnalysis xarray netCDF4 h5py
 # tests, measurements, development
-uv pip install -c constraints.txt pytest "moto[server]" boto3 MDAnalysisTests scipy pylance icechunk pandas ruff
+uv pip install -c constraints.txt --overrides overrides.txt pytest "moto[server]" boto3 MDAnalysisTests scipy pylance icechunk pandas ruff
 ```
+
+**With `uv`, not `pip`,** as soon as the tests of S3 are among them: `boto3` moves on faster than `aiobotocore` allows, and `pip` goes back through old versions of both until it gives up, with `resolution-too-deep`. `pip install "malleate[all]"` has no such trouble.
+
+**GitHub runs the tests twice:** with these pins, and with the newest versions that all packages allow, which is what an installation gets. On 31/12/2026 these differed in `botocore` and `boto3` (1.45.8 and 1.44.23), `python-dateutil` (4.0.0 and 2.9.0) and `mpmath` (1.4.1 and 1.3.0). The tests passed with both.
+
+**Adding to `overrides.txt`:** an override replaces a requirement as a whole, extras too. One for `numcodecs` would install it without `pcodec`, and no raw store could be read.
 
 The core packages are enough for `import malleate`: checked with every other one blocked.
 
 **An environment with older versions** was tested as well: `zarr` 3.4.2, `numcodecs` 0.17.1, `numpy` 2.5.4, `xarray` 2026.9.0, `grain` 0.2.18, `mujoco` 3.17.0. The tests pass there too, with the same packs byte for byte. `lerobot` and `mlcolvar` are not in it, so the 2 tests that need them are skipped. They passed on 30/12/2026 in an environment of their own, together with all others.
 
-**S3 and `python-dateutil`:** `botocore` caps it below 3, for no reason that shows: `test_s3.py` passes with 4.0.0. In an environment that holds a newer one, install `s3fs` and what it brings with `--no-deps`, or override the cap: `override-dependencies = ["python-dateutil>=4.0.0"]` for uv.
+**S3 and `python-dateutil`:** `aiobotocore` caps it below 3, and older versions of `botocore` did, for no reason that shows: `test_s3.py` passes with 4.0.0. In an environment that holds a newer one, install `s3fs` and what it brings with `--no-deps`, or override the cap: `override-dependencies = ["python-dateutil>=4.0.0"]` for uv.
 
 ## Reference programs
 
@@ -80,4 +86,4 @@ micromamba create -n md -c conda-forge "gromacs=2026.*=nompi_*" plumed
 
 Not needed: a GPU, CUDA or a compiler. GROMACS itself is needed for two repairs only: `gmx convert-tpr`, when the `.xtc` holds fewer atoms than the `.tpr`, and `gmx dump`, when the `.mdp` is lost.
 
-To read `PCodec` stores from another program, see "Portability" in section 2 of `README.md`.
+To read `PCodec` stores from another program, see "Portability" in section 2 of `SPECIFICATION.md`.

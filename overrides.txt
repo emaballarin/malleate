@@ -1,0 +1,5 @@
+# Caps that tested pins go beyond, taken off for the tests: `uv pip install --overrides overrides.txt -c constraints.txt ...`
+# An override replaces a requirement, extras included, so nothing that is asked for with an extra belongs here.
+botocore          # aiobotocore 3.11.0 allows below 1.44.24 only
+mpmath            # sympy 1.14.0 allows below 1.4 only; moto brings it
+python-dateutil   # aiobotocore 3.11.0 allows below 3 only
