@@ -388,7 +388,8 @@ def test_files_that_are_no_part_of_a_store_do_no_harm(tmp_path: Path) -> None:
     archive(tmp_path / "raw", tmp_path / "raw.zip")
     (tmp_path / "raw/a/g/zarr.json").unlink()
     (tmp_path / "raw/b/zarr.json").unlink()
-    assert verify(open_raw(tmp_path / "raw")) == {"a/g/x": "missing", "b": "files without a zarr.json"}
+    lost = "files without a zarr.json"
+    assert verify(open_raw(tmp_path / "raw")) == {"a/g": lost, "a/g/x": "missing", "b": lost}
 
 
 def test_a_store_behind_fsspec_is_judged_alike(tmp_path: Path) -> None:
@@ -445,3 +446,98 @@ def test_show_tells_what_a_run_continues(tmp_path: Path, capsys, monkeypatch) ->
     assert main() == 0
     heads = [line for line in capsys.readouterr().out.splitlines() if not line.startswith(" ")]
     assert heads == ["a  step 1 s", "b  step 1 s, continues=a", "c  step 1 s, system=water, continues=b"]
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_store_is_verified_however_it_is_named(tmp_path: Path, damaged: bool) -> None:
+    """By path, as text, as a store or open; a replica by its own path; and a .zip file."""
+    raw = tmp_path / "raw.zarr"
+    for name in "ab":
+        with new_replica(raw, name, dt=1, dt_unit="s") as replica:
+            write_array(replica.create_group("g"), "x", np.arange(3000.0))
+    zipped = archive(raw, tmp_path / "raw.zip")
+    if damaged:
+        (chunk,) = (p for p in (raw / "a/g/x/c").rglob("*") if p.is_file())
+        content = bytearray(chunk.read_bytes())
+        content[len(content) // 2] ^= 1
+        chunk.write_bytes(content)
+    for node in (raw, str(raw), zarr.storage.LocalStore(raw), open_raw(raw)):
+        assert [*verify(node)] == ["a/g/x"] * damaged
+    assert [*verify(raw / "a")] == ["g/x"] * damaged
+    assert verify(raw / "b") == verify(open_raw(raw)["b/g/x"]) == verify(zipped) == {}
+
+
+def test_what_cannot_be_verified_is_not_called_sound(tmp_path: Path) -> None:
+    """Neither what is no store, nor a store that holds nothing, as a wrong name opened for writing makes one."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", np.arange(30.0))
+    pack = build_pack(tmp_path / "raw", tmp_path / "packs", ["g/x"])
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "file").write_text("x")
+    for node in (
+        tmp_path / "none",
+        "",
+        tmp_path / "folder",
+        tmp_path / "file",
+        pack,
+        None,
+        3,
+        [open_raw(tmp_path / "raw")],
+    ):
+        with pytest.raises((FileNotFoundError, TypeError)):
+            verify(node)
+    assert not (tmp_path / "none").exists()
+    mistyped = zarr.open_group(tmp_path / "rwa")
+    assert verify(mistyped) == verify(tmp_path / "rwa") == {"": "holds no arrays"}
+    mistyped.create_group("b")
+    assert verify(mistyped["b"]) == {"b": "holds no arrays"}
+    zarr.open_group(tmp_path / "raw").create_group("notes")  # a group without arrays among others is no fault
+    assert verify(tmp_path / "raw") == {}
+
+
+def test_an_empty_store_is_told_from_the_shell_too(tmp_path: Path, capsys, monkeypatch) -> None:
+    """In the same words as in Python, and once."""
+    zarr.open_group(tmp_path / "raw")
+    monkeypatch.setattr("sys.argv", ["malleate", "verify", str(tmp_path / "raw")])
+    assert main() == 1
+    assert capsys.readouterr().out.splitlines() == ["damaged:", "the store: holds no arrays"]
+
+
+def test_lost_metadata_are_found_at_every_depth(tmp_path: Path) -> None:
+    """Zarr passes over a folder without a zarr.json, so its data would be gone without a word."""
+    raw = zarr.open_group(tmp_path / "raw", mode="a")
+    deep = raw.create_group("project")
+    for name in "ab":
+        with new_replica(deep, name, dt=1, dt_unit="s") as replica:
+            write_array(replica.create_group("g"), "x", np.arange(30.0))
+    write_array(raw.create_group("loose/inner"), "y", np.arange(30.0))
+    assert verify(raw) == verify(tmp_path / "raw") == {}
+    for lost in ("project/a", "loose/inner/y"):
+        (tmp_path / "raw" / lost / "zarr.json").unlink()
+    want = dict.fromkeys(("project/a", "loose/inner/y"), "files without a zarr.json")
+    assert verify(raw) == verify(tmp_path / "raw") == want
+    (tmp_path / "raw/project/b/g/x/zarr.json").unlink()  # one that its replica lists is still called missing
+    assert verify(raw) == want | {"project/b/g/x": "missing"}
+
+
+def test_a_handle_does_not_hide_that_its_own_metadata_are_gone(tmp_path: Path) -> None:
+    """It remembers them, and nobody else could open the store."""
+    with new_replica(tmp_path / "raw", "a", dt=1, dt_unit="s") as replica:
+        write_array(replica.create_group("g"), "x", np.arange(30.0))
+    root = open_raw(tmp_path / "raw")
+    for path, node in (("a/zarr.json", root["a"]), ("zarr.json", root)):
+        assert verify(node) == {}
+        (tmp_path / "raw" / path).rename(tmp_path / "aside")
+        assert verify(node) == {node.path: "its zarr.json is lost"}
+        (tmp_path / "aside").rename(tmp_path / "raw" / path)
+
+
+def test_a_store_without_arrays_can_be_archived(tmp_path: Path) -> None:
+    """Notes are worth keeping too; a replica that was not finished is refused, as ever."""
+    raw = zarr.open_group(tmp_path / "raw", mode="a")
+    with new_replica(raw, "a", dt=1, dt_unit="s", system="water"):
+        pass
+    assert open_raw(archive(tmp_path / "raw", tmp_path / "raw.zip"))["a"].attrs["system"] == "water"
+    raw.create_group("killed", attributes={"dt": 1.0, "dt_unit": "s", "complete": False})
+    with pytest.raises(ValueError, match="'killed': 'unfinished'"):
+        archive(tmp_path / "raw", tmp_path / "again.zip")

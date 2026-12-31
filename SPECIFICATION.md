@@ -42,7 +42,7 @@ batch = Windows(pack, ["early"], n=3, lag=10)[[0, 7, 42]]  # .x, .ok, .replica, 
 
 The core (`import malleate`) needs NumPy, Zarr, `numcodecs[pcodec]` and `msgspec`. Each converter brings its own dependency, as an extra: `malleate[simulation]`, `[openmm]`, `[recordings]`, `[s3]`, `[train]`, or `[all]`. From the shell: `malleate show`, `verify`, `archive`, `trajectory` and `time`; without installing, `python -m malleate` with `src` on the path.
 
-`tests/` holds 773 tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
+`tests/` holds 780 tests, `reference/` the small recordings they use, and `checks/` the scripts behind the measurements here, with their output in `checks/results/`.
 
 ## 1. Which format
 
@@ -106,7 +106,7 @@ with new_replica("raw.zarr", "robot1_trial3", dt=1, dt_unit="ms", system="robot1
 Every array carries the SHA-256 of its dtype, shape and contents. The digest does not depend on chunks, codec, dates or location, so a copy, a download or a re-encoded store keeps it.
 
 - **`build_pack`** compares the seal with what it reads, and stops on a difference.
-- **`malleate verify raw.zarr`** checks a whole store, for example after copying it to or from a bucket. A finished replica lists its `arrays`, so one that is missing is reported, as are unfinished replicas. A replica that is gone as a whole leaves no trace: compare the number that the command prints. Arrays added to a finished replica are listed by `derive`, not by `write_array`.
+- **`malleate verify raw.zarr`**, or `verify("raw.zarr")` in Python, checks a whole store, for example after copying it to or from a bucket. A finished replica lists its `arrays`, so one that is missing is reported, as are unfinished replicas. Folders with files and no `zarr.json` are reported at every depth, since Zarr passes over them. A replica that is gone as a whole leaves no trace: compare the number that the command prints. A store without any array is reported as well, for a wrong name makes an empty one. Arrays added to a finished replica are listed by `derive`, not by `write_array`.
 - **`seal(node)`** adds seals to arrays written by other means. It refuses chunks that hold only the fill value: Zarr leaves those out by default, and then they look like lost ones.
 - **Not covered:** attributes such as `units`, and an edit made after a pack was built, until the next verification.
 

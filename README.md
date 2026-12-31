@@ -143,7 +143,7 @@ And back: `raw_to_xtc` and `raw_to_colvar` write files for the tools of the fiel
 - **Either way,** pass `family=families(store)` to `draw_splits`. It keeps the pieces and parts of one run on one side of the split, which nothing does by itself.
 - **Many small molecules in one simulation.** `openmm_to_raw(..., copies=64)`, and `Windows(..., over="copy")` gives them one at a time.
 - **Images.** `build_pack(..., dtype={"camera/rgb": "|u1"})` keeps them in bytes.
-- **Is my data still intact?** `malleate verify raw.zarr` rereads everything and tells you what changed. `malleate show raw.zarr` lists what is there.
+- **Is my data still intact?** `malleate verify raw.zarr`, or `malleate.verify("raw.zarr")` in Python, rereads everything and tells you what changed. `malleate show raw.zarr` lists what is there.
 - **Too many small files.** `malleate archive raw.zarr raw.zip` makes one, which reads like the store.
 
 ## Is it for you?

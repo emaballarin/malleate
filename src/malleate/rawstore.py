@@ -5,6 +5,7 @@ be mistaken for data, and records the SHA-256 of the array's contents in its att
 That digest does not depend on chunks, codecs, dates or location, so a copy keeps it.
 """
 
+import asyncio
 import hashlib
 import json
 import math
@@ -39,6 +40,7 @@ BLOCK = 32 << 20  # bytes of a series read at once
 PICOSECONDS = {"fs": 1e-3, "ps": 1.0, "ns": 1e3, "us": 1e6, "ms": 1e9, "s": 1e12}
 PICOSECONDS |= {"min": 60e12, "h": 3600e12, "d": 86400e12}
 STRAY = 0.01  # of a step: how far a recorder's time stamp may be off
+EMPTY = "holds no arrays"  # what `verify` says of a store or group that does
 PCO_DTYPES = {"f2", "f4", "f8", "i2", "i4", "i8", "u2", "u4", "u8"}
 
 
@@ -552,9 +554,25 @@ async def folders_in(group: zarr.Group, known: set[str]) -> list[str]:
     found = []
     async for name in group.store.list_dir(group.path):
         path = f"{group.path}/{name}".lstrip("/")
-        if name not in known and [key async for key in group.store.list_prefix(path) if key.startswith(f"{path}/")]:
+        if name in known or name == "zarr.json":
+            continue
+        if [key async for key in group.store.list_prefix(path) if key.startswith(f"{path}/")]:
             found.append(path)
     return found
+
+
+async def stray_folders(groups: Sequence[zarr.Group], members: Sequence[zarr.Array | zarr.Group]) -> list[str]:
+    """List the folders with files under any of the groups that are none of the members, some groups at a time."""
+    children, turns = {group.path: set() for group in groups}, asyncio.Semaphore(64)
+    for member in members:
+        children[member.path.rpartition("/")[0]].add(member.basename)
+
+    async def within(group: zarr.Group) -> list[str]:
+        """Wait for a turn, which spares a bucket thousands of requests at once."""
+        async with turns:
+            return await folders_in(group, children[group.path])
+
+    return [path for found in await asyncio.gather(*map(within, groups)) for path in found]
 
 
 def members_of(group: zarr.Group) -> list[zarr.Array | zarr.Group]:
@@ -581,19 +599,26 @@ def mask_of(replica: zarr.Group, name: str, kind: str = "ok") -> zarr.Array | No
     return None
 
 
-def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
-    """Reread every array and return the damaged ones, each with its error.
+def verify(node: StoreLike | zarr.Group | zarr.Array) -> dict[str, str]:
+    """Reread every array and return the damaged ones, each with its error; nothing if all is well.
 
-    Unfinished replicas are reported too, folders without metadata, and arrays that a
-    replica held when it was finished and has no more. A replica that is gone as a whole
-    leaves nothing to report: compare their number.
+    Takes a store or a group in one by path, as `open_raw` does, or an open group or array,
+    and raises for anything else. For packs, see `verify_pack`. Unfinished replicas are
+    reported too, folders without metadata, and arrays that a replica held when it was
+    finished and has no more. Of a part of a replica, only its own arrays are judged: whether
+    all are there, the replica knows. One that is gone as a whole leaves nothing to report:
+    compare their number. If there is no array and nothing else to report, that is reported,
+    under the path of the group, "" for a store: a wrong name, opened for writing, makes an
+    empty one.
     """
     bad, members = {}, []
-    if isinstance(node, zarr.Group):
+    if not isinstance(node, zarr.Array):
         node = open_raw(node)
         members = members_of(node)
-        known = {m.basename for m in members if m.path.rpartition("/")[0] == node.path}
-        bad |= dict.fromkeys(sync(folders_in(node, known)), "files without a zarr.json")
+        if node.metadata.zarr_format == 3 and not sync((node.store_path / "zarr.json").exists()):
+            bad[node.path] = "its zarr.json is lost"  # an open handle remembers it
+        groups = [node, *(m for m in members if isinstance(m, zarr.Group))]
+        bad |= dict.fromkeys(sync(stray_folders(groups, members)), "files without a zarr.json")
     found = sorted((m for m in [node, *members] if isinstance(m, zarr.Array)), key=lambda a: a.path)
     paths = {a.path for a in found}
     for group in [node, *members]:
@@ -608,6 +633,8 @@ def verify(node: zarr.Group | zarr.Array) -> dict[str, str]:
                 pass
         except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - each codec raises its own type
             bad[array.path] = f"{type(error).__name__}: {error}"
+    if not found and not bad:
+        bad[node.path] = EMPTY
     return bad
 
 
@@ -630,7 +657,7 @@ def archive(raw: str | Path, target: str | Path) -> Path:
             for path in sorted(p for p in raw.rglob("*", recurse_symlinks=True) if p.is_file()):
                 z.write(path, path.relative_to(raw))
         copy = open_raw(draft)
-        if bad := verify(copy):
+        if bad := {path: what for path, what in verify(copy).items() if what != EMPTY}:
             raise ValueError(f"{raw}: damaged, not archived: {bad}")
         if lost := {a.path for a in arrays(root)} ^ {a.path for a in arrays(copy)}:
             raise ValueError(f"{raw}: not archived as it is: {lost}")

@@ -66,10 +66,8 @@ def check(args: argparse.Namespace) -> int:
         damaged, held = verify_pack(args.path), f"{len(read_spec(args.path)['replicas'])} replicas"
     else:
         root = open_raw(args.path)
-        damaged = [f"{k}: {v}" for k, v in verify(root).items()]
+        damaged = [f"{k or 'the store'}: {v}" for k, v in verify(root).items()]
         held = f"{len(arrays(root))} arrays in {len([*root.group_keys()])} replicas"
-        if not arrays(root):
-            damaged.append("the store is empty")
     print("\n".join(["damaged:", *damaged]) if damaged else f"{held}: everything matches")
     return bool(damaged)
 
